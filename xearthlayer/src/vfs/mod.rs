@@ -8,20 +8,20 @@
 //! Uses [`fuse3::Fuse3OrthoUnionFS`] - an async multi-threaded union filesystem that
 //! merges all ortho sources into one mount while generating DDS textures on-demand.
 
-// Internal support modules: shared types + inode management (used by fuse3)
-pub(crate) mod support;
+// Backend-neutral types and contract; the core lands here as the split
+// proceeds (docs/dev/filesystem-backend-split.md).
+pub mod common;
 
 mod coalesce;
-pub mod common;
 mod filename;
 pub mod fuse3;
 mod placeholder;
 
 // Re-export types for public API
 pub use coalesce::{CoalesceResult, CoalescedResult, CoalescerStats, RequestCoalescer};
+pub use common::{DdsHandler, DdsRequest, DdsResponse};
 pub use filename::{parse_dds_filename, DdsFilename, ParseError, TextureKind};
 pub use fuse3::{Fuse3Error, Fuse3Result, MountHandle, SpawnedMountHandle};
 pub use placeholder::{
     get_default_placeholder, init_placeholder_cache, validate_dds_or_placeholder, EXPECTED_DDS_SIZE,
 };
-pub use support::{DdsHandler, DdsRequest, DdsResponse};
