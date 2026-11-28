@@ -96,10 +96,10 @@ pub trait UnionFilesystem: Send + Sync {
 
 #[cfg(test)]
 mod tests {
+    use super::super::attrs::virtual_dir_attrs;
     use std::ffi::OsString;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Arc;
-    use std::time::SystemTime;
 
     use super::*;
 
@@ -121,7 +121,7 @@ mod tests {
         fn child_entry() -> Entry {
             Entry {
                 node: FsNode::real_file("hello.txt".into()),
-                attrs: FileAttributes::virtual_directory(SystemTime::UNIX_EPOCH),
+                attrs: virtual_dir_attrs(),
             }
         }
     }
@@ -149,7 +149,7 @@ mod tests {
             node: &'a FsNode,
         ) -> Pin<Box<dyn Future<Output = Result<FileAttributes, FsError>> + Send + 'a>> {
             Box::pin(async move {
-                let mut attrs = FileAttributes::virtual_directory(SystemTime::UNIX_EPOCH);
+                let mut attrs = virtual_dir_attrs();
                 match node {
                     FsNode::Directory(_) => {}
                     FsNode::RealFile(_) => attrs.size = self.content.len() as u64,

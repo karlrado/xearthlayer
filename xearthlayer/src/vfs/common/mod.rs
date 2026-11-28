@@ -1,24 +1,26 @@
-//! The backend-neutral filesystem core.
+//! The backend-neutral half of the virtual filesystem.
 //!
-//! Everything here speaks about the union view — nodes, attributes, entries,
-//! directory listings, reads — and about nothing else: it never names an
-//! inode table, a kernel handle, an error number, or a platform. A backend
-//! (today: `vfs/fuse3`) translates its kernel's requests into these calls and
-//! these answers back, and the filesystem logic is written once, against this
-//! contract, so a second backend can mount the same view.
-//!
-//! The pieces:
-//! - [`node`]: [`FsNode`] — node identity without a kernel.
-//! - [`error`]: [`FsError`] — the outcomes an operation can fail with.
-//! - [`attrs`]: [`FileAttributes`], [`Entry`], [`DirEntry`], [`StatFsInfo`].
-//! - [`union`]: the [`UnionFilesystem`] contract itself.
+//! Everything here is written once for every mount backend: the node,
+//! attribute and error types, the [`UnionFilesystem`] contract its core
+//! implements, and (as the split proceeds) the core itself and the neutral
+//! conformance suite that pins its behaviour. Nothing in this module may
+//! name a backend: no `fuse3::` types, no kernel inodes, no cache-policy
+//! flags — those belong to the backend adapters (see
+//! `docs/dev/filesystem-backend-split.md` §Acceptance).
 
 pub mod attrs;
+pub mod core;
 pub mod error;
 pub mod node;
+pub mod requestor;
 pub mod union;
 
-pub use attrs::{DirEntry, Entry, FileAttributes, NodeKind, StatFsInfo};
+pub use attrs::{
+    attrs_from_metadata, chunk_to_tile_coords, root_dir_attrs, virtual_dds_attrs,
+    virtual_dir_attrs, DirEntry, Entry, FileAttributes, NodeKind, StatFsInfo, VirtualDdsConfig,
+};
+pub use core::{DdsHandle, OrthoUnionCore};
 pub use error::FsError;
 pub use node::FsNode;
+pub use requestor::DdsRequestor;
 pub use union::{BoxFuture, UnionFilesystem};

@@ -43,6 +43,11 @@ impl FsNode {
         FsNode::RealFile(normalize_relative(path))
     }
 
+    /// Whether this node is a directory (of any path, root included).
+    pub fn is_directory(&self) -> bool {
+        matches!(self, FsNode::Directory(_))
+    }
+
     /// Whether this node is the mount root.
     pub fn is_root(&self) -> bool {
         matches!(self, FsNode::Directory(p) if p.as_os_str().is_empty())
@@ -117,5 +122,13 @@ mod tests {
     #[test]
     fn virtual_nodes_have_no_path() {
         assert_eq!(FsNode::VirtualDds(dds_name()).path(), None);
+    }
+
+    #[test]
+    fn only_the_directory_variant_is_a_directory() {
+        assert!(FsNode::root().is_directory());
+        assert!(FsNode::directory(PathBuf::from("textures")).is_directory());
+        assert!(!FsNode::real_file(PathBuf::from("textures/tile.dsf")).is_directory());
+        assert!(!FsNode::VirtualDds(dds_name()).is_directory());
     }
 }
