@@ -12,6 +12,7 @@
 pub(crate) mod support;
 
 mod coalesce;
+pub mod common;
 mod filename;
 pub mod fuse3;
 mod placeholder;
