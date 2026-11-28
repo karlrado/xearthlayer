@@ -53,7 +53,7 @@ use super::{
     PayloadPart, Recipe, RecipeStore, TextureSettingSource,
 };
 use crate::cache::Cache;
-use crate::fuse::DdsFilename;
+use crate::vfs::DdsFilename;
 
 /// The source of lit DDS bytes for FUSE.
 ///
@@ -1477,7 +1477,7 @@ impl LitTextureSource for NightLitSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fuse::{DdsFilename, TextureKind};
+    use crate::vfs::{DdsFilename, TextureKind};
 
     #[test]
     fn every_outcome_of_a_read_has_its_own_part_value() {
@@ -1538,11 +1538,11 @@ mod tests {
 
     mod night_source {
         use super::super::*;
-        use crate::fuse::{DdsFilename, TextureKind};
         use crate::night::laminar::art::FlakyArtFiles;
         use crate::night::roads::dsf::test_dsf::{install, Builder};
         use crate::night::roads::service::RoadServiceConfig;
         use crate::night::{FixedTextureSetting, LaminarArt, RecipeStore};
+        use crate::vfs::{DdsFilename, TextureKind};
         use std::sync::Arc;
         use std::time::Duration;
         use tempfile::TempDir;

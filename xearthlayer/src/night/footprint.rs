@@ -6,8 +6,8 @@
 use std::f64::consts::PI;
 use std::ops::RangeInclusive;
 
-use crate::fuse::DdsFilename;
 use crate::night::generator::tiling::mercator;
+use crate::vfs::DdsFilename;
 
 /// Web Mercator tiles along each side of one Ortho4XP texture.
 pub const TILES_PER_TEXTURE: u32 = 16;
@@ -114,7 +114,7 @@ impl TexelCentres {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fuse::parse_dds_filename;
+    use crate::vfs::parse_dds_filename;
 
     #[test]
     fn expanded_grows_every_edge() {

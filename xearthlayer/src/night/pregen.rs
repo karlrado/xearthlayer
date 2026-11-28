@@ -26,7 +26,7 @@ use std::sync::Mutex;
 use super::layout::{tail_len, FIRST_VISIBLE_ZL16};
 use super::payloads::LIT_TAIL_CACHE_BYTES;
 use super::stats::LitStats;
-use crate::fuse::DdsFilename;
+use crate::vfs::DdsFilename;
 
 /// Most pre-generations waiting at once, whatever the tail memory: at most
 /// about half as many as the tail memory holds ZL16 tails
@@ -186,7 +186,7 @@ impl PregenQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fuse::TextureKind;
+    use crate::vfs::TextureKind;
 
     fn name(col: u32) -> DdsFilename {
         DdsFilename {

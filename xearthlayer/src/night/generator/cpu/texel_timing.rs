@@ -24,11 +24,11 @@ use std::time::Instant;
 
 use super::tests::{name, name_at, real_install};
 use super::*;
-use crate::fuse::DdsFilename;
 use crate::night::generator::field::lookup_reference;
 use crate::night::generator::led::LedModel;
 use crate::night::generator::tiling::sample_reference;
 use crate::night::roads::RoadModel;
+use crate::vfs::DdsFilename;
 
 /// A class weight with its weight as bits, for exact comparison.
 type WeightBits = ((i32, i32), usize, u8, u64);

@@ -80,7 +80,7 @@ fn solid_bc1_full_chain(size: u32, block: [u8; 8]) -> Vec<u8> {
 /// # Example
 ///
 /// ```
-/// use xearthlayer::fuse::get_default_placeholder;
+/// use xearthlayer::vfs::get_default_placeholder;
 ///
 /// // Always returns valid DDS data
 /// let placeholder = get_default_placeholder();
@@ -103,7 +103,7 @@ pub fn get_default_placeholder() -> Bytes {
 /// # Example
 ///
 /// ```
-/// use xearthlayer::fuse::init_placeholder_cache;
+/// use xearthlayer::vfs::init_placeholder_cache;
 ///
 /// // Initialize at startup
 /// init_placeholder_cache();

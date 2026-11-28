@@ -22,7 +22,6 @@ use image::RgbaImage;
 
 use counting_alloc::{held_at_peak, CountingAllocator};
 use lit_encode_before::encode_visible_before;
-use xearthlayer::fuse::{DdsFilename, TextureKind};
 use xearthlayer::night::generator::encode_visible;
 use xearthlayer::night::laminar::ArtRecord;
 use xearthlayer::night::roads::field::RoadField;
@@ -30,6 +29,7 @@ use xearthlayer::night::roads::RoadModel;
 use xearthlayer::night::{
     CpuLitGenerator, LaminarArt, LedModel, LedRegion, LitGenerator, LitRequest, RecipeStore,
 };
+use xearthlayer::vfs::{DdsFilename, TextureKind};
 
 #[global_allocator]
 static COUNTING: CountingAllocator = CountingAllocator;

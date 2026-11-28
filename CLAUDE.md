@@ -24,7 +24,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ### Implemented Components
 
-1. **FUSE Layer** (`xearthlayer/src/fuse/fuse3/`)
+1. **FUSE Layer** (`xearthlayer/src/vfs/fuse3/`)
    - `Fuse3OrthoUnionFS` - The single FUSE mount: all ortho sources (patches + packages)
      merged into one union filesystem. The earlier `Fuse3PassthroughFS` and
      `Fuse3UnionFS` implementations were deleted in #233 once they became unreachable.
@@ -54,7 +54,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
    - Full mipmap chain generation (13 levels for a 4096×4096 tile, 11,184,952 bytes)
    - Mip levels by `MipmapGenerator::downsample_box_2x`: a 2×2 box on raw rows in linear light: R, G and B through a 256-entry sRGB-to-16-bit-linear table (IEC 61966-2-1, held as u32) and back through a 256 KiB table indexed by the sum of the four, derived from a 65,536-entry table, with the mean rounded half to even folded in, alpha its stored mean rounded the same way (#394; truncation darkened every level by 3/8 of a step). Averaging stored sRGB darkened towns and rock with distance. Night lighting averages its own levels with `lit_chain` (f32, gamma 2.2, versioned), not this
    - `dds::layout` (#391) owns DDS file geometry: `HEADER_LEN`, `BLOCK_DIM`, `DdsFormat::block_bytes`, `level_len`, `full_chain_levels`, `chain_levels`, `chain_len`, `file_len`, all const. The header, both CPU compressors, the GPU worker, `DdsTextureEncoder::expected_size` (FUSE `st_size`), `EXPECTED_DDS_SIZE`, `LitLayout`, BC1 repair, the Laminar decoder and the placeholder call it; never write the arithmetic out. Not `cache::layout`, which places cache tiers on disk
-   - The magenta placeholder (`fuse/placeholder.rs`, served on a tile timeout or failure) is the header plus one BC1 block repeated for the whole chain, built by `XEarthLayerService::start` through `init_placeholder_cache` (#386); no encoder, and never built on a FUSE path
+   - The magenta placeholder (`vfs/placeholder.rs`, served on a tile timeout or failure) is the header plus one BC1 block repeated for the whole chain, built by `XEarthLayerService::start` through `init_placeholder_cache` (#386); no encoder, and never built on a FUSE path
    - `ImageCompressor` trait for single-level backends:
      - `SoftwareCompressor` — Pure-Rust fallback
      - `IspcCompressor` — SIMD-optimized via Intel ISPC (default)
@@ -287,7 +287,7 @@ xearthlayer-cli
             │               └─→ jobs (DdsGenerateJob)                   │
             │                       └─→ tasks (DownloadChunks, BuildAndCacheDds) │
             │                                                            │
-            ├─→ fuse/fuse3 (async multi-threaded FUSE) ─────────────────┤
+            ├─→ vfs/fuse3 (async multi-threaded FUSE) ─────────────────┤
             │       ├─→ uses DdsClient (demand lane) for tile requests  │
             │       └─→ uses GeoIndex for patch region filtering        │
             │                                                            │
@@ -476,10 +476,10 @@ xearthlayer-publish --library <gen> <command>              # Any command in anot
 | `xearthlayer/src/tasks/` | Task implementations (CachedTileProbe, DownloadChunks, BuildAndCacheDds, CacheGcBatch) |
 | `xearthlayer/src/provider/factory.rs` | Provider factories (sync + async) |
 | `xearthlayer/src/dds/layout.rs` | DDS file geometry: every size in a DDS file (#391) |
-| `xearthlayer/src/fuse/placeholder.rs` | Magenta placeholder (one BC1 block repeated) and the DDS read gate |
-| `xearthlayer/src/fuse/fuse3/` | Fuse3 async multi-threaded filesystem |
-| `xearthlayer/src/fuse/fuse3/shared.rs` | Shared FUSE traits (FileAttrBuilder, DdsRequestor) |
-| `xearthlayer/src/fuse/fuse3/ortho_union_fs.rs` | Consolidated ortho FUSE mount |
+| `xearthlayer/src/vfs/placeholder.rs` | Magenta placeholder (one BC1 block repeated) and the DDS read gate |
+| `xearthlayer/src/vfs/fuse3/` | Fuse3 async multi-threaded filesystem |
+| `xearthlayer/src/vfs/fuse3/shared.rs` | Shared FUSE traits (FileAttrBuilder, DdsRequestor) |
+| `xearthlayer/src/vfs/fuse3/ortho_union_fs.rs` | Consolidated ortho FUSE mount |
 | `xearthlayer/src/paths/` | Path resolution: BaseDirectories, platform layouts, role accessors |
 | `xearthlayer-cli/src/preflight/migrate.rs` | Layout migration check |
 | `xearthlayer-cli/src/preflight/proposal.rs` | Migration decision table and guidance (pure) |
@@ -657,7 +657,7 @@ the two `[package.metadata.deb]` `copyright` fields: bump them together.
 - Configuration reference: `docs/configuration.md`
 - Developer documentation: `docs/dev/`
 - **Job Executor Framework**: `docs/dev/job-executor-design.md` (daemon architecture, job/task traits)
-- **Fuse3 implementation**: `xearthlayer/src/fuse/fuse3/mod.rs` (async multi-threaded FUSE)
+- **Fuse3 implementation**: `xearthlayer/src/vfs/fuse3/mod.rs` (async multi-threaded FUSE)
 - **GPU Encoding**: `docs/dev/gpu-encoding-design.md` (wgpu compute shaders, channel worker, memory optimization)
 - Package publisher design: `docs/dev/package-publisher-design.md`
 - **World rebuild runbook**: `docs/dev/world-rebuild-runbook.md` (the campaign to rebuild every regional package: naming, staging channel, promotion, retirement)

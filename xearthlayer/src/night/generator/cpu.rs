@@ -350,7 +350,6 @@ mod texel_timing;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fuse::{DdsFilename, TextureKind};
     use crate::night::generator::field::tests_support::synthetic;
     use crate::night::generator::led::{LedModel, LedRegion, RegionTone, Tone};
     use crate::night::generator::noise::{hash2, unit};
@@ -359,6 +358,7 @@ mod tests {
     use crate::night::recipe::Recipe;
     use crate::night::roads::field::tests::crossing_field;
     use crate::night::roads::RoadModel;
+    use crate::vfs::{DdsFilename, TextureKind};
     use std::f64::consts::PI;
 
     const URBAN: &[u8] = include_bytes!("../../../tests/fixtures/night/urban.oxn");

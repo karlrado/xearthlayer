@@ -21,7 +21,7 @@ use super::recipe::Recipe;
 use super::roads::field::RoadField;
 use super::roads::RoadModel;
 use crate::dds::{compress_level_into, layout, DdsFormat, IspcCompressor};
-use crate::fuse::DdsFilename;
+use crate::vfs::DdsFilename;
 
 pub use cpu::CpuLitGenerator;
 pub use gain::{gain, GAIN_CEILING_NW, GAIN_FLOOR_NW, GAIN_GAMMA};
@@ -351,10 +351,10 @@ fn stored_level(
 mod tests {
     use super::*;
     use crate::dds::compress_level;
-    use crate::fuse::TextureKind;
     use crate::night::parse_recipe;
     use crate::night::roads::field::RoadField;
     use crate::night::roads::RoadModel;
+    use crate::vfs::TextureKind;
 
     const URBAN: &[u8] = include_bytes!("../../../tests/fixtures/night/urban.oxn");
 

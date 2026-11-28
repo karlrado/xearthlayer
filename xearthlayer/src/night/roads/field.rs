@@ -24,10 +24,10 @@ use std::time::Instant;
 
 use super::merge::{ChainRef, MergedRoads};
 use super::model::{ClassParams, LampParams, RoadModel};
-use crate::fuse::DdsFilename;
 use crate::night::footprint::{Footprint, TexelCentres, TILES_PER_TEXTURE};
 use crate::night::generator::noise::{hash2, unit};
 use crate::night::generator::tiling::{mercator, EARTH_RADIUS_M};
+use crate::vfs::DdsFilename;
 
 /// The cosine of the highest latitude [`reach_deg`] divides by.
 const COS_REACH_FLOOR: f64 = 0.087_155_742_747_658_17; // cos 85 degrees
@@ -750,12 +750,12 @@ pub fn crosses_footprint(roads: &MergedRoads, fp: &Footprint, reach: f64) -> boo
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::fuse::TextureKind;
     use crate::night::roads::class::RoadClass;
     use crate::night::roads::dsf::{Chains, DsfRoads};
     use crate::night::roads::merge::Merger;
     use crate::night::roads::model::LampParams;
     use crate::night::Footprint;
+    use crate::vfs::TextureKind;
 
     /// The default model with the continuous glow instead of lamps.
     const GLOW: RoadModel = RoadModel {

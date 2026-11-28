@@ -43,11 +43,11 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use xearthlayer::executor::ChannelDdsClient;
-use xearthlayer::fuse::fuse3::Fuse3OrthoUnionFS;
 use xearthlayer::manager::ORTHO_MOUNT_FOLDER;
 use xearthlayer::ortho_union::OrthoUnionIndexBuilder;
 use xearthlayer::runtime::JobRequest;
 use xearthlayer::system::{is_path_mounted, macfuse_mount_in, macos_mount_table, MacfuseMount};
+use xearthlayer::vfs::fuse3::Fuse3OrthoUnionFS;
 
 /// Mount the *production* consolidated ortho union FS over macFUSE and read a
 /// real passthrough scenery file back through it. This is the FS X-Plane

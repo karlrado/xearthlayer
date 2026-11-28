@@ -1199,12 +1199,12 @@ mod tests {
         // (col 10576) east of it lies in (37, -122) alone. (37, -122) is on
         // other class and brightness grids, with another scale.
         let zl16 = |col| {
-            Footprint::from_name(&crate::fuse::DdsFilename {
+            Footprint::from_name(&crate::vfs::DdsFilename {
                 row: 25392,
                 col,
                 zoom: 16,
                 map_type: "BI".into(),
-                kind: crate::fuse::TextureKind::Lit,
+                kind: crate::vfs::TextureKind::Lit,
             })
         };
         let (x, y) = (zl16(10560), zl16(10576));

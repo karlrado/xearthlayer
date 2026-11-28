@@ -15,7 +15,7 @@ use super::generator::{LedRegion, LIT_GENERATOR_VERSION};
 use super::roads::service::DsfIdentity;
 use super::store::FileIdentity;
 use crate::cache::integrity::LIT_ENTRY_MAGIC;
-use crate::fuse::DdsFilename;
+use crate::vfs::DdsFilename;
 
 /// Magic (4), fingerprint (32), payload length u64 LE (8).
 const ENTRY_HEADER_LEN: usize = 44;
@@ -181,7 +181,7 @@ pub fn decode_entry_unsized(entry: Bytes, fp: &LitFingerprint) -> Option<Bytes> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fuse::TextureKind;
+    use crate::vfs::TextureKind;
     use std::sync::Arc;
 
     fn fp(b: u8) -> LitFingerprint {
