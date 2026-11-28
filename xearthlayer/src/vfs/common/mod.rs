@@ -11,11 +11,14 @@
 //! - [`node`]: [`FsNode`] — node identity without a kernel.
 //! - [`error`]: [`FsError`] — the outcomes an operation can fail with.
 //! - [`attrs`]: [`FileAttributes`], [`Entry`], [`DirEntry`], [`StatFsInfo`].
+//! - [`union`]: the [`UnionFilesystem`] contract itself.
 
 pub mod attrs;
 pub mod error;
 pub mod node;
+pub mod union;
 
 pub use attrs::{DirEntry, Entry, FileAttributes, NodeKind, StatFsInfo};
 pub use error::FsError;
 pub use node::FsNode;
+pub use union::{BoxFuture, UnionFilesystem};
