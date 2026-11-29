@@ -19,27 +19,22 @@ use std::sync::Arc;
 
 /// The door the rest of the process reads mount facts through: the mount
 /// table and macFUSE readout, and the mount-folder helpers the
-/// `mount-volume-ownership` preflight needs (#369). A consumer that needs
-/// something not listed here wants the seam, not a wider door.
+/// `mount-volume-ownership` preflight needs (#369). Everything here is a
+/// readout — `is_path_mounted` is how the smoke tests probe the mount table
+/// — because mount *behavior* crosses the seam as [`MountBackend`] and
+/// [`MountSession`], never as a name. A consumer that needs something not
+/// listed here wants the seam, not a wider door.
 pub use crate::vfs::fuse3::{
     external_volume_root,
     // Read from the OS mount table and the installed bundle, never asked of
     // the mount API, so every process gets the same answer (#362).
     installed_macfuse_version,
-    // Transitional: the mount manager still calls these directly until M7
-    // converts it to [`MountBackend::prepare_mountpoint`] and
-    // [`MountBackend::recover_stale`]. `is_path_mounted` stays: it is a
-    // readout, and the macFUSE smoke tests probe the mount table with it.
     is_path_mounted,
     macfuse_mount_in,
     macfuse_mounts_in,
     macos_mount_table,
-    prepare_mount_folder,
-    recover_stale_fuse_mount,
     volume_ignores_ownership,
-    wait_for_macfuse_mount,
     MacfuseMount,
-    MountFolder,
     MACFUSE_BUNDLE,
     MACFUSE_MFMOUNT,
 };
