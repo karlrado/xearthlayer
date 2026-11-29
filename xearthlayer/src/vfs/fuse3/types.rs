@@ -226,14 +226,28 @@ impl SpawnedMountHandle {
             }
         }
 
-        // Always verify the mount is actually gone. The fuse3 task completing
-        // does NOT prove the kernel released the mount — on macFUSE it routinely
-        // leaves the mount wedged — so we must check and force-unmount rather
-        // than trust task completion. `is_mounted` is platform-correct, so a
-        // false here genuinely means unmounted.
+        // Always verify the mount is actually gone (F19: task completion is
+        // not proof; the ladder forces and re-checks).
+        self.escalate_until_clean();
+    }
+
+    /// Confirm the mount table is clean, escalating through the platform's
+    /// forceful unmounts if it is not. Returns whether it ended clean.
+    ///
+    /// The fuse3 task completing does NOT prove the kernel released the
+    /// mount — on macFUSE it routinely leaves the mount wedged — so both
+    /// teardown paths (the Drop fallback and the seam's async unmount) check
+    /// and force-unmount rather than trust task completion. `is_mounted` is
+    /// platform-correct, so a false here genuinely means unmounted.
+    ///
+    /// Synchronous, and the escalation path sleeps: callers on an async path
+    /// run it at shutdown, where that rare sleep is the point.
+    fn escalate_until_clean(&self) -> bool {
+        let mountpoint_str = self.mountpoint.to_string_lossy();
+
         if !Self::is_mounted(&self.mountpoint) {
             debug!(mountpoint = %mountpoint_str, "Unmounted cleanly");
-            return;
+            return true;
         }
 
         debug!(mountpoint = %mountpoint_str, "Still mounted, forcing unmount");
@@ -262,6 +276,46 @@ impl SpawnedMountHandle {
                     );
                 }
             }
+        }
+
+        !Self::is_mounted(&self.mountpoint)
+    }
+
+    /// Unmount and resolve `Ok` only once the mount table is clean.
+    ///
+    /// Unlike [`unmount`](Self::unmount), which trusts the mount task's
+    /// answer, this is the seam's confirmation contract
+    /// (`MountSession::unmount`): signal the task, let a task that reports
+    /// an error or panic go to the logs rather than fail the teardown on its
+    /// word alone, then run the same escalation ladder the Drop fallback
+    /// uses. A mount that survives the ladder reports `Err` naming the
+    /// mountpoint — never a silent success the kernel may contradict.
+    pub(crate) async fn unmount_and_confirm(mut self) -> io::Result<()> {
+        if let Some(tx) = self.unmount_tx.take() {
+            let _ = tx.send(());
+        }
+
+        if let Some(task) = self.task.take() {
+            match task.await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => warn!(
+                    mountpoint = %self.mountpoint.display(),
+                    "Mount task reported an error during unmount: {e}"
+                ),
+                Err(e) => warn!(
+                    mountpoint = %self.mountpoint.display(),
+                    "Mount task panicked during unmount: {e}"
+                ),
+            }
+        }
+
+        if self.escalate_until_clean() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "mount at {} survived unmount; may require manual cleanup",
+                self.mountpoint.display()
+            )))
         }
     }
 

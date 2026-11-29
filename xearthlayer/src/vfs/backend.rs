@@ -105,6 +105,20 @@ pub struct FuseLimits {
     pub congestion_threshold: u16,
 }
 
+/// The one OS decision at the seam: which backend mounts here.
+///
+/// A single `cfg!` on the target OS, never a `#[cfg]`, so every backend is
+/// compiled and tested on every host and the choice is one glanceable line
+/// (F13). Callers hold a [`Box<dyn MountBackend>`] and never name a backend
+/// or an OS themselves.
+pub fn select_backend() -> Box<dyn MountBackend> {
+    if cfg!(target_os = "macos") {
+        Box::new(crate::vfs::fuse3::MacFuse)
+    } else {
+        Box::new(crate::vfs::fuse3::LinuxFuse)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,5 +303,21 @@ mod tests {
         session.unmount().await.expect("mount table clean");
 
         assert!(!mounted.load(Ordering::SeqCst));
+    }
+
+    /// The one OS decision, exercised on whichever host runs the test:
+    /// `select_backend` answers a boxed backend and the backend it names
+    /// for this OS prepares a mountpoint — the shape every caller sees,
+    /// since none of them may name a backend to check which one it chose.
+    #[test]
+    fn select_backend_answers_a_backend_that_prepares_a_mountpoint() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mountpoint = dir.path().join("zzXEL_ortho");
+
+        select_backend()
+            .prepare_mountpoint(&mountpoint)
+            .expect("selected backend prepares the mountpoint");
+
+        assert!(mountpoint.is_dir());
     }
 }
