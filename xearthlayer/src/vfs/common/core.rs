@@ -824,12 +824,25 @@ impl OrthoUnionCore {
     /// handle 0. Ortho virtual DDS get a memoising handle, unless the
     /// pinned-bytes ceiling refuses: handle 0 then makes reads resolve per
     /// call, which is slower but correct.
+    ///
+    /// Opening a real DSF also reports its tile to the lit source, here and
+    /// not in a backend: the kernel may open a DSF whose entry it cached
+    /// without a lookup, and a backend that dropped the hint would serve
+    /// everything correctly and silently lose road lights. The contract suite
+    /// pins it.
     pub fn open(&self, node: &FsNode) -> Result<u64, FsError> {
         let coords = match node {
             // Real passthrough files: use default kernel caching, no handle
-            // state.
+            // state — but the road-light hint belongs to this call.
+            FsNode::RealFile(path) => {
+                if self.dsf_hints {
+                    self.note_dsf(Self::dsf_tile_of_path(path));
+                }
+                return Ok(0);
+            }
             FsNode::VirtualDds(c) => c,
-            _ => return Ok(0),
+            // Directories open through opendir, never through open.
+            FsNode::Directory(_) => return Ok(0),
         };
 
         // Lit textures are small or served by range from their source; they

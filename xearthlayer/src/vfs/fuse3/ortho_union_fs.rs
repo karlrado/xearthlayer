@@ -831,15 +831,20 @@ impl Filesystem for Fuse3OrthoUnionFS {
     async fn open(&self, _req: Request, inode: u64, _flags: u32) -> Fuse3InternalResult<ReplyOpen> {
         if !InodeManager::is_virtual_inode(inode) {
             // Real passthrough files: use default kernel caching, no handle state.
-            // The kernel may open a DSF it cached the entry of without a lookup.
+            // The kernel may open a DSF it cached the entry of without a
+            // lookup, so reporting its tile is part of the core's open
+            // contract (pinned by the conformance suite): the path travels to
+            // the core as a node and the path→tile rule lives in one place.
             if self.core.dsf_hints() {
-                // The tile is parsed under the inode map's read lock; the
-                // hint is sent after it is released.
-                let tile = self
+                // The path is cloned under the inode map's read lock; the
+                // decision and the hint run after it is released.
+                let node = self
                     .inode_manager
-                    .with_path(inode, OrthoUnionCore::dsf_tile_of_path)
-                    .flatten();
-                self.core.note_dsf(tile);
+                    .with_path(inode, |p| FsNode::real_file(p.to_path_buf()));
+                if let Some(node) = node {
+                    // Real files answer handle 0; the reply below is fixed.
+                    let _ = self.core.open(&node);
+                }
             }
             return Ok(ReplyOpen { fh: 0, flags: 0 });
         }
