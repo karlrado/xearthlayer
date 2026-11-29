@@ -646,6 +646,18 @@ impl MountManager {
         if let Some(metrics) = metrics_client {
             ortho_union_fs = ortho_union_fs.with_metrics(metrics);
         }
+
+        // State the ceiling once, so a flight log is self-describing: a
+        // reader comparing dds_pinned_peak_mb against it needs neither the
+        // constant nor the build (#236). Stated where the mount actually
+        // starts — the seam's mount is the only one production runs.
+        tracing::info!(
+            dds_pinned_cap_mb = ortho_union_fs.pinned().ceiling_bytes() / (1024 * 1024),
+            dds_pinned_cap_tiles = ortho_union_fs.pinned().ceiling_bytes()
+                / ortho_union_fs.virtual_dds_config().size().max(1),
+            "Virtual DDS handle memoisation budget"
+        );
+
         // The core arrives fully wired: the backend receives it as a trait
         // object, and past this point nothing can add to it.
         let fs: Arc<dyn UnionFilesystem> = Arc::new(ortho_union_fs);

@@ -46,7 +46,7 @@ pub use mount_folder::{
 };
 pub use ortho_union_fs::Fuse3OrthoUnionFS;
 pub use shared::{chunk_to_tile_coords, DdsRequestor, VirtualDdsConfig, TTL};
-pub use types::{Fuse3Error, Fuse3Result, MountHandle, SpawnedMountHandle};
+pub use types::{Fuse3Error, Fuse3Result};
 pub use unmount::{
     is_path_mounted, macfuse_mount_in, macfuse_mounts_in, macos_mount_table,
     recover_stale_fuse_mount, wait_for_macfuse_mount, MacfuseMount,

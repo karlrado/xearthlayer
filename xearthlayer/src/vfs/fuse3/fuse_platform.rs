@@ -71,9 +71,9 @@ pub(crate) const VIRTUAL_DDS_OPEN_FLAGS: u32 = if cfg!(target_os = "macos") {
 /// the plain `mount` is used. Both methods exist on both shipped hosts, so
 /// this branch is `cfg!` and each host type-checks both arms (F13).
 ///
-/// Returns the raw fuse3 handle; the caller wraps it in its own handle type
-/// (until the mount seam lands, [`super::types::MountHandle`] or
-/// [`super::types::SpawnedMountHandle`]).
+/// Returns the raw fuse3 handle; the caller wraps it in its own session
+/// type — the seam's [`FuseMountSession`](super::adapters::FuseMountSession),
+/// the only holder of a live mount.
 ///
 /// [`mount_options`]: mount_options
 pub(crate) async fn mount_filesystem<FS>(

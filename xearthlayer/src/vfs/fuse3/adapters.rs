@@ -15,7 +15,7 @@
 use super::fuse_platform::{file_attr, mount_filesystem, VIRTUAL_DDS_OPEN_FLAGS};
 use super::inode::InodeManager;
 use super::shared::TTL;
-use super::types::{errno_from, Fuse3Error, SpawnedMountHandle};
+use super::types::{errno_from, Fuse3Error};
 use crate::vfs::backend::{
     FuseLimits, MountBackend, MountError, MountFuture, MountRequest, MountSession,
 };
@@ -36,7 +36,9 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{debug, info, trace};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+use tracing::{debug, info, trace, warn};
 
 /// How long [`MacFuse::describe`] waits for a just-mounted volume to appear
 /// in the mount table. fskitd answers the mount call before the volume is
@@ -515,11 +517,10 @@ async fn mount_fuse3(
     let handle = mount_filesystem(kernel, &req.mountpoint)
         .await
         .map_err(|e| MountError::Mount(mount_io_error(e)))?;
-    let inner = SpawnedMountHandle::spawn_from_handle(handle, req.mountpoint.clone());
-    Ok(Box::new(FuseMountSession {
-        mountpoint: req.mountpoint.clone(),
-        inner,
-    }))
+    Ok(Box::new(FuseMountSession::spawn(
+        handle,
+        req.mountpoint.clone(),
+    )))
 }
 
 /// `Fuse3Error` → the seam's [`MountError::Mount`] payload.
@@ -572,17 +573,145 @@ fn linux_mount_line(mountpoint: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The live fuse3 mount behind the seam.
+/// The live fuse3 mount behind the seam — the mount's only owner.
 ///
-/// `SpawnedMountHandle` already takes its task and unmount signal out on the
-/// explicit paths, and its `Drop` acts only while they remain — so a session
-/// whose `unmount` was called owns nothing to tear down and needs no `Drop`
-/// of its own: dropping it drops an inert handle. A session dropped *without*
-/// unmounting still unmounts best-effort through that `Drop`, whose outcome
-/// goes to the logs, as the trait promises.
+/// The session owns the mount task and its unmount signal, the mechanism
+/// the retired `SpawnedMountHandle` carried. `unmount` takes both out and
+/// reports `Ok` only once the mount table is clean; the `Drop` below then
+/// finds them gone and acts on nothing — the take-then-inert invariant,
+/// now held by one type instead of a wrapper over another. A session
+/// dropped *without* unmounting unmounts best-effort through that `Drop`,
+/// whose outcome goes to the logs, as the trait promises.
 struct FuseMountSession {
     mountpoint: PathBuf,
-    inner: SpawnedMountHandle,
+    /// The task running the FUSE event loop; `None` once a teardown took it.
+    task: Option<JoinHandle<io::Result<()>>>,
+    /// Signal to that task to end the loop; `None` once taken.
+    unmount_tx: Option<oneshot::Sender<()>>,
+}
+
+impl FuseMountSession {
+    /// Run `handle`'s FUSE event loop on a task and wrap it in a session.
+    ///
+    /// Generic over the loop future so the tests below drive the real
+    /// teardown mechanism (signal, await, escalation) with a mock handle
+    /// instead of a kernel.
+    fn spawn<F>(handle: F, mountpoint: PathBuf) -> Self
+    where
+        F: Future<Output = io::Result<()>> + Send + Unpin + 'static,
+    {
+        let (unmount_tx, unmount_rx) = oneshot::channel::<()>();
+        let task = tokio::spawn(Self::mount_task(handle, unmount_rx));
+        Self {
+            mountpoint,
+            task: Some(task),
+            unmount_tx: Some(unmount_tx),
+        }
+    }
+
+    /// The task that runs the FUSE event loop until unmount is signaled.
+    ///
+    /// `poll_fn` polls the handle without taking ownership, so the unmount
+    /// signal arm drops it deliberately: fuse3's `MountHandle::drop` starts
+    /// its clean internal unmount, draining pending kernel operations
+    /// (including `release()` calls for open file handles).
+    async fn mount_task<F>(handle: F, unmount_rx: oneshot::Receiver<()>) -> io::Result<()>
+    where
+        F: Future<Output = io::Result<()>> + Unpin,
+    {
+        let mut handle = handle;
+        tokio::select! {
+            result = std::future::poll_fn(|cx| Pin::new(&mut handle).poll(cx)) => result,
+            _ = unmount_rx => {
+                drop(handle);
+                Ok(())
+            },
+        }
+    }
+
+    /// Confirm the mount table clean, escalating through the platform's
+    /// forceful unmounts if it is not. Returns whether it ended clean.
+    ///
+    /// The fuse3 task completing does NOT prove the kernel released the
+    /// mount — on macFUSE it routinely leaves the mount wedged — so both
+    /// teardown paths (`unmount` and `unmount_sync`) check and force-unmount
+    /// rather than trust task completion (F19). `super::unmount::is_path_mounted`
+    /// is platform-correct, so a false here genuinely means unmounted.
+    ///
+    /// Synchronous, and the escalation path sleeps: callers run it at
+    /// shutdown, where that rare sleep is the point.
+    fn escalate_until_clean(&self) -> bool {
+        let mountpoint = self.mountpoint.as_path();
+        let mountpoint_str = mountpoint.to_string_lossy();
+
+        if !super::unmount::is_path_mounted(mountpoint) {
+            debug!(mountpoint = %mountpoint_str, "Unmounted cleanly");
+            return true;
+        }
+
+        debug!(mountpoint = %mountpoint_str, "Still mounted, forcing unmount");
+
+        if super::unmount::unmount_fuse(mountpoint, false) {
+            debug!(mountpoint = %mountpoint_str, "Graceful unmount succeeded");
+        } else {
+            std::thread::sleep(Duration::from_millis(500));
+
+            if super::unmount::is_path_mounted(mountpoint) {
+                warn!(
+                    mountpoint = %mountpoint_str,
+                    "Graceful unmount failed (likely busy), escalating to lazy unmount"
+                );
+
+                if super::unmount::unmount_fuse(mountpoint, true) {
+                    debug!(mountpoint = %mountpoint_str, "Lazy unmount succeeded");
+                } else {
+                    warn!(
+                        mountpoint = %mountpoint_str,
+                        "Lazy unmount also failed - mount may require manual cleanup"
+                    );
+                }
+            }
+        }
+
+        !super::unmount::is_path_mounted(mountpoint)
+    }
+
+    /// Signal the task and wait for it without an async context: poll to a
+    /// 5 s deadline, abort past it, then run the ladder regardless. The
+    /// wait exists to let fuse3's drop-spawned unmount finish before the
+    /// ladder reads the table again.
+    fn unmount_sync(&mut self) {
+        let mountpoint_str = self.mountpoint.to_string_lossy();
+
+        if let Some(tx) = self.unmount_tx.take() {
+            debug!(mountpoint = %mountpoint_str, "Sending unmount signal");
+            let _ = tx.send(());
+        }
+
+        if let Some(task) = self.task.take() {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+
+            let mut finished = false;
+            while std::time::Instant::now() < deadline {
+                if task.is_finished() {
+                    debug!(mountpoint = %mountpoint_str, "Mount task completed");
+                    finished = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+
+            if !finished {
+                warn!(
+                    mountpoint = %mountpoint_str,
+                    "Mount task did not complete within 5s, aborting"
+                );
+                task.abort();
+            }
+        }
+
+        self.escalate_until_clean();
+    }
 }
 
 impl MountSession for FuseMountSession {
@@ -590,18 +719,58 @@ impl MountSession for FuseMountSession {
         &self.mountpoint
     }
 
-    fn unmount(self: Box<Self>) -> Pin<Box<dyn Future<Output = Result<(), MountError>> + Send>> {
-        let FuseMountSession { inner, .. } = *self;
+    fn unmount(
+        mut self: Box<Self>,
+    ) -> Pin<Box<dyn Future<Output = Result<(), MountError>> + Send>> {
         Box::pin(async move {
-            inner
-                .unmount_and_confirm()
-                .await
-                .map_err(MountError::Unmount)
+            // The seam's confirmation contract: signal the task, let a task
+            // that reports an error or a panic go to the logs rather than
+            // fail the teardown on its word alone, then run the same ladder
+            // the Drop fallback runs. A mount that survives the ladder
+            // reports Err naming the mountpoint — never a silent success the
+            // kernel may contradict.
+            if let Some(tx) = self.unmount_tx.take() {
+                let _ = tx.send(());
+            }
+
+            if let Some(task) = self.task.take() {
+                match task.await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => warn!(
+                        mountpoint = %self.mountpoint.display(),
+                        "Mount task reported an error during unmount: {e}"
+                    ),
+                    Err(e) => warn!(
+                        mountpoint = %self.mountpoint.display(),
+                        "Mount task panicked during unmount: {e}"
+                    ),
+                }
+            }
+
+            if self.escalate_until_clean() {
+                Ok(())
+            } else {
+                Err(MountError::Unmount(io::Error::other(format!(
+                    "mount at {} survived unmount; may require manual cleanup",
+                    self.mountpoint.display()
+                ))))
+            }
         })
     }
 
     fn is_mounted(&self) -> bool {
         super::is_path_mounted(&self.mountpoint)
+    }
+}
+
+impl Drop for FuseMountSession {
+    fn drop(&mut self) {
+        // Dropped without `unmount`: best-effort synchronous teardown, whose
+        // outcome can only go to the logs. `unmount` takes both fields, so a
+        // session that was unmounted tears down nothing here.
+        if self.task.is_some() {
+            self.unmount_sync();
+        }
     }
 }
 
@@ -1236,5 +1405,86 @@ mod tests {
         session.unmount().await.expect("mount table clean");
 
         assert!(!super::super::is_path_mounted(&mountpoint));
+    }
+
+    /// The session owns its mount task and unmount signal from birth —
+    /// both teardown paths (`unmount` and the `Drop` fallback) act on
+    /// exactly those two fields.
+    #[tokio::test]
+    async fn a_new_session_owns_its_task_and_signal() {
+        let mut session = FuseMountSession::spawn(
+            std::future::pending::<io::Result<()>>(),
+            PathBuf::from("/test/never-mounted"),
+        );
+        assert!(session.task.is_some());
+        assert!(session.unmount_tx.is_some());
+
+        // Take both so Drop finds nothing to tear down: the pending task
+        // belongs to the test runtime now, and no mount exists to unmount.
+        session.task.take();
+        session.unmount_tx.take();
+    }
+
+    /// The loop a session is built around: the signal arm ends it, and
+    /// `unmount` confirms through the mount table — a path the table never
+    /// knew is clean at once, so the fake mountpoint passes immediately and
+    /// the escalation ladder never fires.
+    #[tokio::test]
+    async fn the_mount_loop_ends_on_the_unmount_signal() {
+        let (_stop_tx, stop_rx) = oneshot::channel::<()>();
+        let session = FuseMountSession::spawn(
+            Box::pin(async move {
+                let _ = stop_rx.await;
+                Ok::<(), io::Error>(())
+            }),
+            PathBuf::from("/test/never-mounted"),
+        );
+
+        let result =
+            tokio::time::timeout(Duration::from_secs(2), Box::new(session).unmount()).await;
+        result
+            .expect("the unmount signal must end the loop")
+            .expect("the table never knew the path; unmount reports clean");
+    }
+
+    /// fuse3's own exit path: the event loop future finishing on its own (an
+    /// external `fusermount -u`) completes the task, and a session whose task
+    /// is taken tears nothing down — Drop must not spin in the 5 s poll or
+    /// the escalation ladder.
+    #[tokio::test]
+    async fn a_finished_mount_loop_leaves_the_session_inert() {
+        let mut session = FuseMountSession::spawn(
+            Box::pin(async { Ok::<(), io::Error>(()) }),
+            PathBuf::from("/test/never-mounted"),
+        );
+
+        let task = session.task.take().expect("session owns its task");
+        let result = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("the loop ran to completion on its own")
+            .expect("the task did not panic");
+        assert!(result.is_ok());
+
+        session.unmount_tx.take();
+        // Returning here drops the session: with both fields taken, Drop
+        // acts on nothing.
+    }
+
+    /// The take-then-inert invariant end to end: after `unmount` consumed
+    /// the task and the signal, dropping the boxed session's remains runs no
+    /// second teardown — the same path the live `MountSession::unmount`
+    /// teardown relies on.
+    #[tokio::test]
+    async fn unmount_after_a_natural_exit_confirms_clean() {
+        let session = FuseMountSession::spawn(
+            Box::pin(async { Ok::<(), io::Error>(()) }),
+            PathBuf::from("/test/never-mounted"),
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        Box::new(session)
+            .unmount()
+            .await
+            .expect("the table never knew the path; unmount reports clean");
     }
 }

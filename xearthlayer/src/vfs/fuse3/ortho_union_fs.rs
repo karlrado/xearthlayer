@@ -42,10 +42,10 @@
 //! This ensures sources can include pre-built textures, but XEL generates
 //! missing textures dynamically using its configured imagery provider.
 
-use super::fuse_platform::{file_attr, mount_filesystem, VIRTUAL_DDS_OPEN_FLAGS};
+use super::fuse_platform::{file_attr, VIRTUAL_DDS_OPEN_FLAGS};
 use super::inode::InodeManager;
 use super::shared::TTL;
-use super::types::{errno_from, Fuse3Result};
+use super::types::errno_from;
 use crate::executor::{DdsClient, StorageConcurrencyLimiter};
 use crate::geo_index::GeoIndex;
 use crate::night::LitTextureSource;
@@ -85,20 +85,13 @@ use tracing::{debug, trace};
 /// fuse3 kernel identity ([`InodeManager`], which maps kernel inodes onto the
 /// core's [`FsNode`]s) and the kernel handshake limits.
 ///
-/// # Example
+/// # Mounting
 ///
-/// ```ignore
-/// use xearthlayer::vfs::fuse3::Fuse3OrthoUnionFS;
-/// use xearthlayer::ortho_union::OrthoUnionIndexBuilder;
-///
-/// let index = OrthoUnionIndexBuilder::new()
-///     .with_patches_dir("/home/user/.xearthlayer/patches")
-///     .add_packages(installed_packages)
-///     .build()?;
-///
-/// let fs = Fuse3OrthoUnionFS::new(index, dds_handler, expected_dds_size);
-/// fs.mount_spawned("/path/to/mountpoint").await?;
-/// ```
+/// Mounting goes through the mount seam ([`crate::vfs::backend`]):
+/// production hands an `OrthoUnionCore` to `select_backend().mount(...)`.
+/// This type remains the fuse3 `Filesystem` adapter over the same core,
+/// kept until the split's step 6 retires the duplicate kernel identity
+/// (`docs/dev/filesystem-backend-split.md`).
 pub struct Fuse3OrthoUnionFS {
     /// The backend-neutral union filesystem: all state and logic.
     ///
@@ -323,56 +316,6 @@ impl Fuse3OrthoUnionFS {
                 .map(FsNode::VirtualDds);
         }
         self.inode_manager.get_path(ino).map(FsNode::Directory)
-    }
-
-    // =========================================================================
-    // Mounting
-    // =========================================================================
-
-    /// Mount the filesystem at the given path.
-    ///
-    /// This is a blocking operation that runs until the filesystem is unmounted.
-    /// For non-blocking usage, see [`mount_spawned`](Self::mount_spawned).
-    pub async fn mount(self, mountpoint: &str) -> Fuse3Result<super::types::MountHandle> {
-        let mount_path = PathBuf::from(mountpoint);
-
-        // State the ceiling once, so a flight log is self-describing: a reader
-        // comparing dds_pinned_peak_mb against it does not have to know the
-        // constant, and does not have to guess which build it came from (#236).
-        tracing::info!(
-            dds_pinned_cap_mb = self.core.pinned().ceiling_bytes() / (1024 * 1024),
-            dds_pinned_cap_tiles =
-                self.core.pinned().ceiling_bytes() / self.core.virtual_dds_config().size().max(1),
-            "Virtual DDS handle memoisation budget"
-        );
-
-        let handle = mount_filesystem(self, &mount_path).await?;
-
-        Ok(super::types::MountHandle::new(handle))
-    }
-
-    /// Mount the filesystem as a spawned background task.
-    ///
-    /// Returns a handle that can be used to unmount the filesystem later.
-    /// The filesystem runs in the background until unmounted.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let handle = fs.mount_spawned("/path/to/mountpoint").await?;
-    /// // ... filesystem is running ...
-    /// handle.unmount().await?;
-    /// ```
-    pub async fn mount_spawned(
-        self,
-        mountpoint: &str,
-    ) -> Fuse3Result<super::types::SpawnedMountHandle> {
-        let mount_path = PathBuf::from(mountpoint);
-        let handle = mount_filesystem(self, &mount_path).await?;
-
-        Ok(super::types::SpawnedMountHandle::spawn_from_handle(
-            handle, mount_path,
-        ))
     }
 }
 

@@ -25,7 +25,7 @@ pub use backend::{FuseLimits, MountBackend, MountError, MountFuture, MountReques
 pub use coalesce::{CoalesceResult, CoalescedResult, CoalescerStats, RequestCoalescer};
 pub use common::{DdsHandler, DdsRequest, DdsResponse, UnionFilesystem};
 pub use filename::{parse_dds_filename, DdsFilename, ParseError, TextureKind};
-pub use fuse3::{Fuse3Error, Fuse3Result, MountHandle, SpawnedMountHandle};
+pub use fuse3::{Fuse3Error, Fuse3Result};
 pub use placeholder::{
     get_default_placeholder, init_placeholder_cache, validate_dds_or_placeholder, EXPECTED_DDS_SIZE,
 };
