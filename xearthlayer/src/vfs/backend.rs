@@ -6,9 +6,9 @@
 //! "MountBackend") puts the one OS decision (`select_backend`, added with
 //! the fuse3 backends) and all mount-table code behind this seam. Nothing
 //! outside `vfs/` reaches backend code except through what this module
-//! re-exports: the seam types now, and the macFUSE readout when the backend
-//! move lands, so `xearthlayer diagnostics` answers host questions without
-//! ever naming a backend.
+//! re-exports: the seam types, and the mount-table and macFUSE readout that
+//! `xearthlayer diagnostics`, the mount log and the ownership preflight
+//! read, so those answer host questions without ever naming a backend.
 
 use crate::vfs::common::UnionFilesystem;
 use std::future::Future;
@@ -16,6 +16,33 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+
+/// The door the rest of the process reads mount facts through: the mount
+/// table and macFUSE readout, and the mount-folder helpers the
+/// `mount-volume-ownership` preflight needs (#369). A consumer that needs
+/// something not listed here wants the seam, not a wider door.
+pub use crate::vfs::fuse3::{
+    external_volume_root,
+    // Read from the OS mount table and the installed bundle, never asked of
+    // the mount API, so every process gets the same answer (#362).
+    installed_macfuse_version,
+    // Transitional: the mount manager still calls these directly until M7
+    // converts it to [`MountBackend::prepare_mountpoint`] and
+    // [`MountBackend::recover_stale`]. `is_path_mounted` stays: it is a
+    // readout, and the macFUSE smoke tests probe the mount table with it.
+    is_path_mounted,
+    macfuse_mount_in,
+    macfuse_mounts_in,
+    macos_mount_table,
+    prepare_mount_folder,
+    recover_stale_fuse_mount,
+    volume_ignores_ownership,
+    wait_for_macfuse_mount,
+    MacfuseMount,
+    MountFolder,
+    MACFUSE_BUNDLE,
+    MACFUSE_MFMOUNT,
+};
 
 /// A live mount of the union filesystem.
 ///

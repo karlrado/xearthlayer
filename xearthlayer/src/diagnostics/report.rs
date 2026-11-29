@@ -104,16 +104,16 @@ pub struct MacfuseInfo {
     /// Whether `MFMount.framework` is present (macFUSE 5.3.3 or later).
     pub mfmount: bool,
     /// Each macFUSE volume mounted on an ortho mount folder.
-    pub volumes: Vec<crate::system::MacfuseMount>,
+    pub volumes: Vec<crate::vfs::backend::MacfuseMount>,
 }
 
 impl MacfuseInfo {
     fn collect() -> Self {
         Self::from_parts(
-            Path::new(crate::system::MACFUSE_BUNDLE).exists(),
-            crate::system::installed_macfuse_version(),
-            Path::new(crate::system::MACFUSE_MFMOUNT).exists(),
-            &crate::system::macos_mount_table().unwrap_or_default(),
+            Path::new(crate::vfs::backend::MACFUSE_BUNDLE).exists(),
+            crate::vfs::backend::installed_macfuse_version(),
+            Path::new(crate::vfs::backend::MACFUSE_MFMOUNT).exists(),
+            &crate::vfs::backend::macos_mount_table().unwrap_or_default(),
         )
     }
 
@@ -125,7 +125,7 @@ impl MacfuseInfo {
         mfmount: bool,
         mount_table: &str,
     ) -> Self {
-        let volumes = crate::system::macfuse_mounts_in(mount_table)
+        let volumes = crate::vfs::backend::macfuse_mounts_in(mount_table)
             .into_iter()
             .filter(|mount| {
                 Path::new(&mount.path).file_name()
@@ -838,7 +838,7 @@ impl fmt::Display for SystemReport {
 #[cfg(test)]
 mod macfuse_tests {
     use super::*;
-    use crate::system::MacfuseMount;
+    use crate::vfs::backend::MacfuseMount;
 
     const TABLE: &str = "\
 /dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)

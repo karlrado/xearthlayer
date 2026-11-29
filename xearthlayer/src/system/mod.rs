@@ -19,6 +19,11 @@
 //! println!("Recommended cache: {}", info.recommended_memory_cache_display());
 //! ```
 //!
+//! The mount-table and macFUSE readout that lived here (`unmount`,
+//! `macfuse`, `mount_folder`) moved into `vfs/fuse3/` with the backend
+//! split: the mount backend owns that code, and
+//! [`crate::vfs::backend`] re-exports what the rest of the process reads.
+//!
 //! # Design Notes
 //!
 //! This module is designed to be reusable across different frontends:
@@ -30,12 +35,9 @@ pub mod encoder_policy;
 pub mod filesystem;
 pub mod gpu;
 mod hardware;
-pub mod macfuse;
-mod mount_folder;
 pub mod process;
 mod recommendations;
 mod storage_detect;
-pub mod unmount;
 
 pub use encoder_policy::{
     CompressorKind, DefaultEncoderPolicy, EncoderDecision, EncoderPolicy, HardwareProfile,
@@ -47,19 +49,7 @@ pub use gpu::{
     GpuSelection,
 };
 pub use hardware::{detect_cpu_cores, detect_total_memory, StorageType, SystemInfo};
-pub use macfuse::{
-    installed_macfuse_version, macfuse_version_in, MACFUSE_BUNDLE, MACFUSE_INFO_PLIST,
-    MACFUSE_MFMOUNT,
-};
-pub use mount_folder::{
-    external_volume_root, ignores_ownership, prepare_mount_folder, volume_ignores_ownership,
-    MountFolder, MNT_IGNORE_OWNERSHIP,
-};
 pub use recommendations::{
     recommended_disk_cache, recommended_memory_cache, RecommendedSettings, MIN_DISK_CACHE_BYTES,
     MIN_MEMORY_CACHE_BYTES,
-};
-pub use unmount::{
-    is_path_mounted, is_stale_fuse_mount, macfuse_mount_in, macfuse_mounts_in, macos_mount_table,
-    recover_stale_fuse_mount, unmount_fuse, wait_for_macfuse_mount, MacfuseMount,
 };

@@ -20,9 +20,9 @@
 //! - **A panic on the main thread** during `run` unwinds through `run`, which
 //!   drops its `ServiceOrchestrator`. That drops the `MountManager`, whose
 //!   `Drop` calls `unmount_all`; dropping the ortho session
-//!   (`SpawnedMountHandle`) unmounts it, escalating through
-//!   [`crate::system::unmount_fuse`] (`fusermount3`/`fusermount` on Linux,
-//!   `umount -f` on macOS) if the volume is still in the mount table. The
+//!   (`SpawnedMountHandle`) unmounts it, escalating through the backend's
+//!   forced unmount (`fusermount3`/`fusermount` on Linux, `umount -f` on
+//!   macOS) if the volume is still in the mount table. The
 //!   session is dropped before the service that owns its Tokio runtime, so the
 //!   FUSE task can still answer while it is unmounted.
 //! - **A panic on the dashboard's startup thread** (which mounts, builds the
@@ -34,7 +34,7 @@
 //! - **Not covered**: a panic raised while another unwinds (a `Drop` that
 //!   panics) aborts the process before the drop path runs, as does
 //!   `SIGKILL`. The stale mount is then left for the next `run` to clear
-//!   ([`crate::system::recover_stale_fuse_mount`], before it mounts).
+//!   ([`crate::vfs::backend::MountBackend::recover_stale`], before it mounts).
 
 use std::any::Any;
 use std::io::{self, Write};

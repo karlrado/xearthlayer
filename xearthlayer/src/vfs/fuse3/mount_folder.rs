@@ -20,10 +20,14 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// `MNT_IGNORE_OWNERSHIP` from macOS `<sys/mount.h>` (also spelled
-/// `MNT_NOOWNERS`): the filesystem ignores ownership on its objects.
+/// `MNT_NOOWNERS`): the filesystem ignores ownership on its objects. The bit
+/// is read only by the macOS arm of [`volume_ignores_ownership`], so it and
+/// its predicate exist on macOS and in tests only.
+#[cfg(any(test, target_os = "macos"))]
 pub const MNT_IGNORE_OWNERSHIP: u64 = 0x0020_0000;
 
 /// Whether `statfs` flags say the filesystem ignores ownership.
+#[cfg(any(test, target_os = "macos"))]
 pub fn ignores_ownership(f_flags: u64) -> bool {
     f_flags & MNT_IGNORE_OWNERSHIP != 0
 }

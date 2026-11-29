@@ -42,9 +42,9 @@ const MOUNT_TABLE_DEADLINE: Duration = Duration::from_secs(2);
 /// before the volume is listed. Warns when the volume never appears, or
 /// appears without the `fskit` flag: XEarthLayer mounts through FSKit only.
 fn log_macfuse_mount(mountpoint: &Path) {
-    let version = crate::system::installed_macfuse_version();
+    let version = crate::vfs::backend::installed_macfuse_version();
     let version = version.as_deref().unwrap_or("unknown");
-    match crate::system::wait_for_macfuse_mount(mountpoint, MOUNT_TABLE_DEADLINE) {
+    match crate::vfs::backend::wait_for_macfuse_mount(mountpoint, MOUNT_TABLE_DEADLINE) {
         Some(mount) if mount.fskit => tracing::info!(
             mountpoint = %mount.path,
             macfuse = version,
@@ -555,13 +555,13 @@ impl MountManager {
         // (macFUSE: ENXIO "Device not configured"). A stale mount also makes
         // exists() report false, so recovery must happen before the directory
         // check below.
-        crate::system::recover_stale_fuse_mount(&mountpoint);
+        crate::vfs::backend::recover_stale_fuse_mount(&mountpoint);
 
         // Create the mountpoint directory. On macOS an empty one is recreated
         // first: fskitd refuses a folder made while its drive ignored
         // ownership, even after ownership is turned back on (#369).
-        match crate::system::prepare_mount_folder(&mountpoint, cfg!(target_os = "macos")) {
-            Ok(crate::system::MountFolder::Recreated) => {
+        match crate::vfs::backend::prepare_mount_folder(&mountpoint, cfg!(target_os = "macos")) {
+            Ok(crate::vfs::backend::MountFolder::Recreated) => {
                 tracing::info!(mountpoint = %mountpoint.display(), "Recreated the empty mount folder");
             }
             Ok(_) => {}

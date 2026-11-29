@@ -539,8 +539,8 @@ fn mount_io_error(err: Fuse3Error) -> io::Error {
 /// folder a dead mount left owned by uid 99 (#369). The helper itself still
 /// lives in `crate::system` until the backend move routes it here.
 fn prepare_mountpoint(mountpoint: &Path, recreate_empty: bool) -> Result<(), MountError> {
-    match crate::system::prepare_mount_folder(mountpoint, recreate_empty) {
-        Ok(crate::system::MountFolder::Recreated) => {
+    match super::prepare_mount_folder(mountpoint, recreate_empty) {
+        Ok(super::MountFolder::Recreated) => {
             info!(mountpoint = %mountpoint.display(), "Recreated the empty mount folder");
             Ok(())
         }
@@ -601,7 +601,7 @@ impl MountSession for FuseMountSession {
     }
 
     fn is_mounted(&self) -> bool {
-        crate::system::is_path_mounted(&self.mountpoint)
+        super::is_path_mounted(&self.mountpoint)
     }
 }
 
@@ -627,7 +627,7 @@ impl MountBackend for LinuxFuse {
     }
 
     fn recover_stale(&self, mountpoint: &Path) -> bool {
-        crate::system::recover_stale_fuse_mount(mountpoint)
+        super::recover_stale_fuse_mount(mountpoint)
     }
 
     fn describe(&self, mountpoint: &Path) -> Vec<String> {
@@ -648,16 +648,16 @@ impl MountBackend for MacFuse {
     }
 
     fn recover_stale(&self, mountpoint: &Path) -> bool {
-        crate::system::recover_stale_fuse_mount(mountpoint)
+        super::recover_stale_fuse_mount(mountpoint)
     }
 
     fn describe(&self, mountpoint: &Path) -> Vec<String> {
         // The readout #362 built in the mount manager: the volume from the
         // mount table (never asked of fuse3), the installed macFUSE version,
         // and whether FSKit serves it.
-        let version = crate::system::installed_macfuse_version();
+        let version = super::installed_macfuse_version();
         let version = version.as_deref().unwrap_or("unknown");
-        match crate::system::wait_for_macfuse_mount(mountpoint, MOUNT_TABLE_DEADLINE) {
+        match super::wait_for_macfuse_mount(mountpoint, MOUNT_TABLE_DEADLINE) {
             Some(mount) if mount.fskit => vec![format!(
                 "macFUSE FSKit volume mounted at {} (macFUSE {version})",
                 mount.path
@@ -1235,6 +1235,6 @@ mod tests {
 
         session.unmount().await.expect("mount table clean");
 
-        assert!(!crate::system::is_path_mounted(&mountpoint));
+        assert!(!super::super::is_path_mounted(&mountpoint));
     }
 }

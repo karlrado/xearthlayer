@@ -204,7 +204,7 @@ pub struct MacFuseAvailable {
 /// The `MFMount` library inside macFUSE's filesystem bundle, which the FSKit
 /// mount loads (macFUSE 5.3.3 or later). Defined beside the macFUSE version
 /// reader, because `xearthlayer diagnostics` reports it too.
-pub use xearthlayer::system::MACFUSE_MFMOUNT;
+pub use xearthlayer::vfs::backend::MACFUSE_MFMOUNT;
 
 impl Default for MacFuseAvailable {
     fn default() -> Self {
@@ -258,7 +258,7 @@ impl Preflight<BootstrapContext> for MacFuseAvailable {
 /// fskitd refuses a mount folder the user does not own, and on a drive with
 /// ownership ignored every folder belongs to uid 99. The mount would fail with
 /// macFUSE's uninformative `os error 35`, so the run stops here with the
-/// command that fixes it. See `xearthlayer::system::mount_folder`.
+/// command that fixes it. See the mount-folder helpers re-exported at `xearthlayer::vfs::backend`.
 pub struct MountVolumeOwnership {
     probe: Box<OwnershipProbe>,
 }
@@ -268,7 +268,7 @@ type OwnershipProbe = dyn Fn(&Path) -> std::io::Result<bool> + Send + Sync;
 
 impl Default for MountVolumeOwnership {
     fn default() -> Self {
-        Self::with_probe(xearthlayer::system::volume_ignores_ownership)
+        Self::with_probe(xearthlayer::vfs::backend::volume_ignores_ownership)
     }
 }
 
@@ -299,7 +299,7 @@ impl Preflight<BootstrapContext> for MountVolumeOwnership {
         };
         match (self.probe)(scenery) {
             Ok(true) => {
-                let drive = xearthlayer::system::external_volume_root(scenery)
+                let drive = xearthlayer::vfs::backend::external_volume_root(scenery)
                     .map(|root| root.display().to_string())
                     .unwrap_or_else(|| "<drive>".to_string());
                 Status::unsatisfied(format!(
