@@ -4,7 +4,7 @@
 //! request pipeline that used to live here moved to the backend-neutral
 //! [`crate::vfs::common`] module with the [`OrthoUnionCore`] extraction
 //! (docs/dev/filesystem-backend-split.md step 3a); the attribute shape is
-//! now assembled only at the fuse3 boundary (`ortho_union_fs::to_file_attr`).
+//! now assembled only at the fuse3 boundary (`fuse_platform::file_attr`).
 //! The neutral items are re-exported below so imports that still address
 //! them through this module keep working.
 //!

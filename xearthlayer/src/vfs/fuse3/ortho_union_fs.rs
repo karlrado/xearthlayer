@@ -42,63 +42,33 @@
 //! This ensures sources can include pre-built textures, but XEL generates
 //! missing textures dynamically using its configured imagery provider.
 
+use super::fuse_platform::{file_attr, mount_filesystem, VIRTUAL_DDS_OPEN_FLAGS};
 use super::inode::InodeManager;
 use super::shared::TTL;
-use super::types::{errno_from, Fuse3Error, Fuse3Result};
+use super::types::{errno_from, Fuse3Result};
 use crate::executor::{DdsClient, StorageConcurrencyLimiter};
 use crate::geo_index::GeoIndex;
 use crate::night::LitTextureSource;
 use crate::ortho_union::OrthoUnionIndex;
 use crate::pinned_budget::PinnedTileBudget;
 use crate::prefetch::{PrefetchStateObserver, TileRequestCallback};
-use crate::vfs::common::attrs::{attrs_from_metadata, FileAttributes};
-use crate::vfs::common::{FsNode, NodeKind, OrthoUnionCore};
+use crate::vfs::common::attrs::attrs_from_metadata;
+use crate::vfs::common::{FsNode, OrthoUnionCore};
 use fuse3::raw::prelude::*;
 use fuse3::raw::reply::{
-    DirectoryEntry, DirectoryEntryPlus, FileAttr, ReplyAttr, ReplyData, ReplyDirectory,
-    ReplyDirectoryPlus, ReplyEntry, ReplyInit, ReplyOpen, ReplyStatFs,
+    DirectoryEntry, DirectoryEntryPlus, ReplyAttr, ReplyData, ReplyDirectory, ReplyDirectoryPlus,
+    ReplyEntry, ReplyInit, ReplyOpen, ReplyStatFs,
 };
 use fuse3::raw::Filesystem;
-use fuse3::{Errno, MountOptions, Result as Fuse3InternalResult};
+use fuse3::{Errno, Result as Fuse3InternalResult};
 use futures::stream::{self, Stream, StreamExt};
 use std::ffi::{OsStr, OsString};
 use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::fs;
 use tracing::{debug, trace};
-
-/// FUSE open flag: bypass kernel page cache for this file.
-///
-/// From `linux/fuse.h`: `#define FOPEN_DIRECT_IO (1 << 0)`
-///
-/// When set in `ReplyOpen::flags`, the kernel sends every `read()` through
-/// the FUSE handler instead of serving from its page cache. Used for virtual
-/// DDS files so that every X-Plane read is counted (`MetricEvent::FuseRead`)
-/// and none is answered from a cache this filesystem cannot invalidate.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-const FOPEN_DIRECT_IO: u32 = 1;
-
-/// Open flags reported for virtual DDS files.
-///
-/// Linux uses [`FOPEN_DIRECT_IO`]: every `read()` reaches this handler, so the
-/// FUSE read counters are exact and the page cache never holds a second copy
-/// of a tile the memory cache already has.
-///
-/// **macOS must not.** X-Plane memory-maps texture files, and macFUSE faults
-/// with `EXC_BAD_ACCESS` when a `direct_io` file is `mmap`ed, because `mmap`
-/// needs the page cache that `direct_io` bypasses. macOS therefore serves
-/// virtual DDS through the page cache, trading per-read visibility for not
-/// crashing the sim's texture loader. The one consequence is that the FUSE
-/// read counters under-report there: a tile's cold first read reaches this
-/// handler and repeat reads are answered by the kernel. Nothing functional
-/// depends on seeing every read (#204): prefetch is driven by telemetry, and
-/// the cold reads that trigger generation still arrive.
-#[cfg(not(target_os = "macos"))]
-const VIRTUAL_DDS_OPEN_FLAGS: u32 = FOPEN_DIRECT_IO;
-#[cfg(target_os = "macos")]
-const VIRTUAL_DDS_OPEN_FLAGS: u32 = 0;
 
 /// Consolidated ortho union FUSE filesystem.
 ///
@@ -365,7 +335,6 @@ impl Fuse3OrthoUnionFS {
     /// For non-blocking usage, see [`mount_spawned`](Self::mount_spawned).
     pub async fn mount(self, mountpoint: &str) -> Fuse3Result<super::types::MountHandle> {
         let mount_path = PathBuf::from(mountpoint);
-        let mount_options = mount_options(&mount_path);
 
         // State the ceiling once, so a flight log is self-describing: a reader
         // comparing dds_pinned_peak_mb against it does not have to know the
@@ -377,17 +346,7 @@ impl Fuse3OrthoUnionFS {
             "Virtual DDS handle memoisation budget"
         );
 
-        #[cfg(target_os = "linux")]
-        let handle = fuse3::raw::Session::new(mount_options)
-            .mount_with_unprivileged(self, mount_path)
-            .await
-            .map_err(|e| Fuse3Error::MountFailed(e.to_string()))?;
-
-        #[cfg(not(target_os = "linux"))]
-        let handle = fuse3::raw::Session::new(mount_options)
-            .mount(self, mount_path)
-            .await
-            .map_err(|e| Fuse3Error::MountFailed(e.to_string()))?;
+        let handle = mount_filesystem(self, &mount_path).await?;
 
         Ok(super::types::MountHandle::new(handle))
     }
@@ -409,96 +368,11 @@ impl Fuse3OrthoUnionFS {
         mountpoint: &str,
     ) -> Fuse3Result<super::types::SpawnedMountHandle> {
         let mount_path = PathBuf::from(mountpoint);
-        let mount_options = mount_options(&mount_path);
-
-        #[cfg(target_os = "linux")]
-        let handle = fuse3::raw::Session::new(mount_options)
-            .mount_with_unprivileged(self, mount_path.clone())
-            .await
-            .map_err(|e| Fuse3Error::MountFailed(e.to_string()))?;
-
-        #[cfg(not(target_os = "linux"))]
-        let handle = fuse3::raw::Session::new(mount_options)
-            .mount(self, mount_path.clone())
-            .await
-            .map_err(|e| Fuse3Error::MountFailed(e.to_string()))?;
+        let handle = mount_filesystem(self, &mount_path).await?;
 
         Ok(super::types::SpawnedMountHandle::spawn_from_handle(
             handle, mount_path,
         ))
-    }
-}
-
-/// Mount options shared by [`Fuse3OrthoUnionFS::mount`] and
-/// [`Fuse3OrthoUnionFS::mount_spawned`].
-///
-/// On macOS the volume is always served by macFUSE's FSKit backend (fuse3's
-/// `MFMount` transport). It is set explicitly because fuse3's own default is
-/// macFUSE's other transport, which XEarthLayer does not use.
-fn mount_options(mount_path: &Path) -> MountOptions {
-    let mut mount_options = MountOptions::default();
-    #[cfg(target_os = "macos")]
-    mount_options.macfuse_backend(fuse3::MacFuseBackend::FsKit);
-    mount_options.read_only(true);
-    mount_options.force_readdir_plus(false);
-    // Tell kernel we don't implement opendir - it should call readdir directly
-    mount_options.no_open_dir_support(true);
-    if let Some(volname) = volume_name_option(mount_path, cfg!(target_os = "macos")) {
-        mount_options.custom_options(volname);
-    }
-    mount_options
-}
-
-/// The macFUSE `volname` option naming the volume after its mount-point
-/// folder (#305).
-///
-/// Finder shows a mounted volume's name in place of the folder it is mounted
-/// on, and macFUSE's default is `macFUSE Volume 0 (<process>)`, so without
-/// this `zzXEL_ortho` appears in Custom Scenery under that name. `None` off
-/// macOS, which has no volume names, and for a folder name containing a
-/// comma, which macFUSE would split into a second option.
-fn volume_name_option(mount_path: &Path, macos: bool) -> Option<String> {
-    if !macos {
-        return None;
-    }
-    let name = mount_path.file_name()?.to_str()?;
-    (!name.contains(',')).then(|| format!("volname={name}"))
-}
-
-// =============================================================================
-// Kernel-boundary translation
-// =============================================================================
-
-/// Neutral attributes plus the kernel inode → FUSE `FileAttr`.
-///
-/// The only place the fuse3 attribute shape is assembled: `ino` is the
-/// kernel identity the core does not know, and `flags` (macFUSE's BSD file
-/// flags) stays 0 as the `FileAttrBuilder` methods this replaced had it.
-/// Every other field is a copy — the core's constructors already fill
-/// `ctime`/`crtime` and the process owner exactly as the FUSE answers did.
-fn to_file_attr(attrs: &FileAttributes, ino: u64) -> FileAttr {
-    FileAttr {
-        ino,
-        size: attrs.size,
-        blocks: attrs.blocks,
-        atime: attrs.atime.into(),
-        mtime: attrs.mtime.into(),
-        ctime: attrs.ctime.into(),
-        kind: match attrs.kind {
-            NodeKind::Directory => FileType::Directory,
-            NodeKind::RegularFile => FileType::RegularFile,
-            NodeKind::Symlink => FileType::Symlink,
-        },
-        perm: attrs.perm,
-        nlink: attrs.nlink,
-        uid: attrs.uid,
-        gid: attrs.gid,
-        rdev: attrs.rdev,
-        blksize: attrs.blksize,
-        #[cfg(target_os = "macos")]
-        crtime: attrs.crtime.into(),
-        #[cfg(target_os = "macos")]
-        flags: 0,
     }
 }
 
@@ -563,7 +437,7 @@ impl Filesystem for Fuse3OrthoUnionFS {
 
         Ok(ReplyEntry {
             ttl: TTL,
-            attr: to_file_attr(&entry.attrs, inode),
+            attr: file_attr(&entry.attrs, inode),
             generation: 0,
         })
     }
@@ -581,7 +455,7 @@ impl Filesystem for Fuse3OrthoUnionFS {
         let attrs = self.core.attrs(&node).await.map_err(errno_from)?;
         Ok(ReplyAttr {
             ttl: TTL,
-            attr: to_file_attr(&attrs, ino),
+            attr: file_attr(&attrs, ino),
         })
     }
 
@@ -734,8 +608,8 @@ impl Filesystem for Fuse3OrthoUnionFS {
             .attrs(&FsNode::Directory(virtual_path.clone()))
             .await;
         let self_attr = match self_attrs {
-            Ok(attrs) => to_file_attr(&attrs, ino),
-            Err(_) => to_file_attr(&crate::vfs::common::virtual_dir_attrs(), ino),
+            Ok(attrs) => file_attr(&attrs, ino),
+            Err(_) => file_attr(&crate::vfs::common::virtual_dir_attrs(), ino),
         };
         entries.push(DirectoryEntryPlus {
             inode: ino,
@@ -767,7 +641,7 @@ impl Filesystem for Fuse3OrthoUnionFS {
             kind: FileType::Directory,
             name: OsString::from(".."),
             offset: 2,
-            attr: to_file_attr(&crate::vfs::common::virtual_dir_attrs(), parent_inode),
+            attr: file_attr(&crate::vfs::common::virtual_dir_attrs(), parent_inode),
             entry_ttl: TTL,
             attr_ttl: TTL,
         });
@@ -788,7 +662,7 @@ impl Filesystem for Fuse3OrthoUnionFS {
             };
 
             let attr = if is_dir {
-                to_file_attr(&child.entry.attrs, entry_inode)
+                file_attr(&child.entry.attrs, entry_inode)
             } else {
                 // For real files, get actual metadata from the source path
                 // This is critical for DSF and other passthrough files that need
@@ -799,12 +673,12 @@ impl Filesystem for Fuse3OrthoUnionFS {
                 };
                 match upgraded {
                     Some(source) => match fs::metadata(&source.real_path).await {
-                        Ok(metadata) => to_file_attr(&attrs_from_metadata(&metadata), entry_inode),
+                        Ok(metadata) => file_attr(&attrs_from_metadata(&metadata), entry_inode),
                         // Fallback if metadata read fails
-                        Err(_) => to_file_attr(&child.entry.attrs, entry_inode),
+                        Err(_) => file_attr(&child.entry.attrs, entry_inode),
                     },
                     // Entry not in index (shouldn't happen for list_directory entries)
-                    None => to_file_attr(&child.entry.attrs, entry_inode),
+                    None => file_attr(&child.entry.attrs, entry_inode),
                 }
             };
 
@@ -961,34 +835,6 @@ mod tests {
     use tokio::sync::{mpsc, oneshot};
     use tokio_util::sync::CancellationToken;
     use xearthlayer_package::{InstalledPackage, Package, PackageType};
-
-    /// #305: Finder shows a mounted volume's name in place of its mount-point
-    /// folder, and macFUSE's default is `macFUSE Volume 0 (<process>)`.
-    #[test]
-    fn on_macos_the_volume_is_named_after_the_mount_point_folder() {
-        let mount = Path::new("/X-Plane 12/Custom Scenery/zzXEL_ortho");
-
-        assert_eq!(
-            volume_name_option(mount, true).as_deref(),
-            Some("volname=zzXEL_ortho")
-        );
-    }
-
-    #[test]
-    fn off_macos_there_is_no_volume_name() {
-        let mount = Path::new("/X-Plane 12/Custom Scenery/zzXEL_ortho");
-
-        assert_eq!(volume_name_option(mount, false), None);
-    }
-
-    /// macFUSE splits its option list on commas, so a name containing one
-    /// would leak its tail in as a separate option.
-    #[test]
-    fn a_folder_name_with_a_comma_is_not_passed_as_a_volume_name() {
-        let mount = Path::new("/Custom Scenery/zzXEL_ortho,allow_other");
-
-        assert_eq!(volume_name_option(mount, true), None);
-    }
 
     /// Mock DdsClient for testing
     struct MockDdsClient {
