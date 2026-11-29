@@ -2,7 +2,16 @@
 
 **Status**: Speclet
 **Created**: 2026-01-08
-**Last Updated**: 2026-01-08
+**Last Updated**: 2026-11-29
+
+> **Reads like history, and mostly is.** This speclet describes the consolidation
+> (#233) as designed then. The mount mechanism moved since: all state and logic now
+> live in `OrthoUnionCore` (`vfs/common/core.rs`), mounting goes through the seam in
+> `vfs/backend.rs` (the fuse3 backend in `vfs/fuse3/adapters.rs` wraps the core in its
+> kernel shim and owns the live mount), and the platform decisions — including the
+> virtual-DDS open flags — live in `vfs/fuse3/fuse_platform.rs`. The `Fuse3OrthoUnionFS`
+> named below is the pre-seam adapter production no longer mounts; see
+> `docs/dev/filesystem-backend-split.md` for the current contract.
 
 ## Overview
 

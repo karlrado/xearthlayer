@@ -24,10 +24,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ### Implemented Components
 
-1. **FUSE Layer** (`xearthlayer/src/vfs/fuse3/`)
-   - `Fuse3OrthoUnionFS` - The single FUSE mount: all ortho sources (patches + packages)
-     merged into one union filesystem. The earlier `Fuse3PassthroughFS` and
-     `Fuse3UnionFS` implementations were deleted in #233 once they became unreachable.
+1. **VFS Layer** (`xearthlayer/src/vfs/`)
+   - `OrthoUnionCore` (`vfs/common/core.rs`) - All filesystem state and logic, backend-neutral: all ortho sources (patches + packages) merged into one union, the inode table, virtual DDS handle memoisation and the pinned budget, DSF road-light hints (`dsf_hints`, `note_dsf`), GeoIndex patch filtering. Implements `UnionFilesystem` (`vfs/common/union.rs`); `vfs/common/conformance.rs` is the cross-backend contract suite locking its behavior. Design: `docs/dev/filesystem-backend-split.md`. The earlier `Fuse3PassthroughFS` and `Fuse3UnionFS` were deleted in #233 once they became unreachable
+   - Mount seam (`vfs/backend.rs`) - `MountBackend` (`prepare_mountpoint`, `mount`, `recover_stale`, `describe`), `MountSession`, `MountRequest`/`FuseLimits`, and `select_backend()` — the one `cfg!` on the OS; callers never name a backend. `mount` takes an `Arc<dyn UnionFilesystem>` (a fully wired `OrthoUnionCore`) and returns a `Box<dyn MountSession>`; `describe` carries the per-mount log lines. `backend.rs` re-exports the macFUSE mount-table readout: the one door through which `diagnostics` and CLI preflight read mount facts
+   - fuse3 backend (`xearthlayer/src/vfs/fuse3/`) - The kernel identity. `adapters.rs`: `LinuxFuse`/`MacFuse` (the `MountBackend`s) and `FuseMountSession`, the sole holder of a live mount — it owns the mount-loop task and its unmount signal, and teardown signals, joins the task, then escalates through `unmount::unmount_fuse`; `UnionKernelFs` (private) is the kernel shim the backends wrap the core in (inode identity, `FileAttr` fill, errno mapping, `readdir` bookkeeping). `Fuse3OrthoUnionFS` (`ortho_union_fs.rs`) is the pre-seam `Filesystem` adapter kept with its tests until split step 6 retires it; production never constructs it. `unmount.rs`, `macfuse.rs` and `mount_folder.rs` (moved out of `system/`) hold the mount-table ops, the bundle/version readout and the mount-folder probes; nothing outside `vfs/fuse3/` names `crate::vfs::fuse3`
    - All FUSE operations run asynchronously on the Tokio runtime
    - Shared trait: `DdsRequestor` (SOLID: Interface Segregation); attribute construction is the crate's only `FileAttr` literal, `fuse_platform::file_attr`
    - Pattern matching for DDS files: `{row}_{col}_ZL{zoom}.dds`
@@ -287,7 +287,7 @@ xearthlayer-cli
             │               └─→ jobs (DdsGenerateJob)                   │
             │                       └─→ tasks (DownloadChunks, BuildAndCacheDds) │
             │                                                            │
-            ├─→ vfs/fuse3 (async multi-threaded FUSE) ─────────────────┤
+            ├─→ vfs (OrthoUnionCore + fuse3 backend, async FUSE) ──────┤
             │       ├─→ uses DdsClient (demand lane) for tile requests  │
             │       └─→ uses GeoIndex for patch region filtering        │
             │                                                            │
@@ -478,10 +478,13 @@ xearthlayer-publish --library <gen> <command>              # Any command in anot
 | `xearthlayer/src/dds/layout.rs` | DDS file geometry: every size in a DDS file (#391) |
 | `xearthlayer/src/vfs/placeholder.rs` | Magenta placeholder (one BC1 block repeated) and the DDS read gate |
 | `xearthlayer/src/vfs/backend.rs` | The mount seam: `MountBackend`/`MountSession`, `select_backend`, and the door the process reads mount facts through |
-| `xearthlayer/src/vfs/fuse3/` | Fuse3 async multi-threaded filesystem |
+| `xearthlayer/src/vfs/common/core.rs` | `OrthoUnionCore` — the backend-neutral ortho union filesystem: all state and logic |
+| `xearthlayer/src/vfs/common/conformance.rs` | Cross-backend conformance suite locking `OrthoUnionCore` behavior (fh=0/pinning cases, DSF-hint cases) |
+| `xearthlayer/src/vfs/fuse3/` | fuse3 backend: the kernel shim, mount backends, and the mount-table/macfuse/mount-folder readouts |
+| `xearthlayer/src/vfs/fuse3/adapters.rs` | `LinuxFuse`/`MacFuse` (`MountBackend` impls), `FuseMountSession` (owns the live mount), `UnionKernelFs` (kernel shim over the core) |
 | `xearthlayer/src/vfs/fuse3/fuse_platform.rs` | The five fuse3 platform decisions (open flags, mount-API call, FSKit transport, volname, `file_attr`) |
 | `xearthlayer/src/vfs/fuse3/shared.rs` | Kernel attr TTL; re-exports of the neutral `VirtualDdsConfig`/`DdsRequestor` |
-| `xearthlayer/src/vfs/fuse3/ortho_union_fs.rs` | Consolidated ortho FUSE mount |
+| `xearthlayer/src/vfs/fuse3/ortho_union_fs.rs` | Pre-seam `Fuse3OrthoUnionFS` adapter (unmounted by production; retired at split step 6) |
 | `xearthlayer/src/paths/` | Path resolution: BaseDirectories, platform layouts, role accessors |
 | `xearthlayer-cli/src/preflight/migrate.rs` | Layout migration check |
 | `xearthlayer-cli/src/preflight/proposal.rs` | Migration decision table and guidance (pure) |
@@ -650,7 +653,7 @@ the two `[package.metadata.deb]` `copyright` fields: bump them together.
 ## Platform Support
 
 - **Linux**: ✅ Fully working (native FUSE)
-- **macOS**: ✅ Working (requires [macFUSE](https://macfuse.io); Apple Silicon tested; fuse3 pinned to `samsoir/fuse3` `master`: upstream master at 0.10.0, which already has the configurable `max_background`/`congestion_threshold`, plus macOS-only changes (the reply-resilience patch, upstream PR [Sherlock-Holo/fuse3#137](https://github.com/Sherlock-Holo/fuse3/pull/137); comma-joined mount options; reply-drop log demotion; the MFMount channel transport; `Channel::receive` retrying `EINTR`, samsoir/fuse3#4, without which a Ctrl+C landing on the receive thread ended the session with the volume still mounted; a MFMount load refused by library validation names the entitlement rather than the macFUSE version, samsoir/fuse3#5). The fork is synced by merging upstream, never by rebasing: released `Cargo.lock` files pin its commits (tag `xel-0.5.0` marks the one v0.5.0 pins); install/approval guide in `docs/macos.md`). Mounts through macFUSE's FSKit backend only (macOS 15.4+, macFUSE 5.3.3+ with "macFUSE (local)" turned on under File System Extensions, #210): fuse3's `MFMount` channel transport, `MacFuseBackend::FsKit` set unconditionally in `fuse_platform.rs` `mount_options` (fuse3's own default is macFUSE's other transport, which XEarthLayer never uses). There is no backend setting and no fallback. fskitd only mounts on a folder the user owns, which external drives defeat (#369, `vfs/fuse3/mount_folder.rs`): the `mount-volume-ownership` preflight refuses a Custom Scenery drive with `MNT_IGNORE_OWNERSHIP` (every file uid 99) and names `diskutil enableOwnership`, and `prepare_mount_folder` recreates an empty mount folder before each macOS mount, because a folder made while ownership was off keeps uid 99 on disk after it is turned on (`stat` shows the user, fskitd does not). macFUSE reports both as `os error 35`; the cause is only in fskitd's log.
+- **macOS**: ✅ Working (requires [macFUSE](https://macfuse.io); Apple Silicon tested; fuse3 pinned to `samsoir/fuse3` `master`: upstream master at 0.10.0, which already has the configurable `max_background`/`congestion_threshold`, plus macOS-only changes (the reply-resilience patch, upstream PR [Sherlock-Holo/fuse3#137](https://github.com/Sherlock-Holo/fuse3/pull/137); comma-joined mount options; reply-drop log demotion; the MFMount channel transport; `Channel::receive` retrying `EINTR`, samsoir/fuse3#4, without which a Ctrl+C landing on the receive thread ended the session with the volume still mounted; a MFMount load refused by library validation names the entitlement rather than the macFUSE version, samsoir/fuse3#5). The fork is synced by merging upstream, never by rebasing: released `Cargo.lock` files pin its commits (tag `xel-0.5.0` marks the one v0.5.0 pins); install/approval guide in `docs/macos.md`). Mounts through macFUSE's FSKit backend only (macOS 15.4+, macFUSE 5.3.3+ with "macFUSE (local)" turned on under File System Extensions, #210): fuse3's `MFMount` channel transport, `MacFuseBackend::FsKit` set unconditionally in `fuse_platform.rs` `mount_options` (fuse3's own default is macFUSE's other transport, which XEarthLayer never uses). There is no backend setting and no fallback. fskitd only mounts on a folder the user owns, which external drives defeat (#369, `vfs/fuse3/mount_folder.rs`): the `mount-volume-ownership` preflight refuses a Custom Scenery drive with `MNT_IGNORE_OWNERSHIP` (every file uid 99) and names `diskutil enableOwnership`, and the seam's `prepare_mountpoint` (`vfs/fuse3/mount_folder.rs`'s `prepare_mount_folder`) recreates an empty mount folder before each macOS mount, because a folder made while ownership was off keeps uid 99 on disk after it is turned on (`stat` shows the user, fskitd does not). macFUSE reports both as `os error 35`; the cause is only in fskitd's log.
 - **Windows**: ⏳ Planned (requires Dokan/WinFSP)
 
 ## References
@@ -660,6 +663,7 @@ the two `[package.metadata.deb]` `copyright` fields: bump them together.
 - Developer documentation: `docs/dev/`
 - **Job Executor Framework**: `docs/dev/job-executor-design.md` (daemon architecture, job/task traits)
 - **Fuse3 implementation**: `xearthlayer/src/vfs/fuse3/mod.rs` (async multi-threaded FUSE)
+- **Filesystem backend split**: `docs/dev/filesystem-backend-split.md` (the mount seam, the backend-neutral core, the fuse3 backend as the kernel identity, the split steps with their acceptance greps)
 - **GPU Encoding**: `docs/dev/gpu-encoding-design.md` (wgpu compute shaders, channel worker, memory optimization)
 - Package publisher design: `docs/dev/package-publisher-design.md`
 - **World rebuild runbook**: `docs/dev/world-rebuild-runbook.md` (the campaign to rebuild every regional package: naming, staging channel, promotion, retirement)

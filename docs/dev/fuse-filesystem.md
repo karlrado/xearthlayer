@@ -257,8 +257,8 @@ Names ending `_LIT.dds` are lit textures for night lighting. They get their own 
 
 ### Open Flags for Virtual DDS Files
 
-The ortho union filesystem sets `VIRTUAL_DDS_OPEN_FLAGS` (single source of truth in
-`fuse/fuse3/ortho_union_fs.rs`) on virtual DDS inodes in `open()`. The value is
+The fuse3 backend sets `VIRTUAL_DDS_OPEN_FLAGS` (single source of truth in
+`vfs/fuse3/fuse_platform.rs`) on virtual DDS inodes in `open()`. The value is
 platform-dependent:
 
 **Linux: `FOPEN_DIRECT_IO`** -- bypasses the kernel page cache for generated textures:
@@ -379,7 +379,7 @@ X-Plane 12/Custom Scenery/
 3. Discover patches from patches directory
 4. Build OrthoUnionIndex (patches + packages, sorted)
 5. Create shared XEarthLayerService (cache, pipeline, limiters)
-6. Mount Fuse3OrthoUnionFS at zzXEL_ortho
+6. Mount OrthoUnionCore at zzXEL_ortho through the seam (select_backend)
 7. Create consolidated overlay symlinks at yzXEL_overlay
 8. Start prefetch listener if telemetry enabled
 9. Display dashboard and wait for Ctrl+C
@@ -410,9 +410,9 @@ with nothing mounted.
 The mount is removed only as the process ends:
 
 - A panic on the main thread during `run` unwinds through it and drops `ServiceOrchestrator`,
-  whose `MountManager` drops its ortho session first: `SpawnedMountHandle::unmount_sync`
-  signals the FUSE task, waits up to 5 s, then escalates through
-  `vfs::fuse3::unmount::unmount_fuse`
+  whose `MountManager` drops its ortho session first: the seam's `FuseMountSession`
+  (`vfs/fuse3/adapters.rs`) signals the FUSE task through its `unmount_sync`, waits up
+  to 5 s, then escalates through `vfs::fuse3::unmount::unmount_fuse`
   (`fusermount3 -u`, then `-uz`, on Linux; `umount -f` on macOS).
 - Under the dashboard, startup (mount, overlays, scenery index, prefetch) runs on a scoped
   thread. `tui_app.rs` `wait_for_init` joins it and resumes its panic on the main thread,
@@ -446,15 +446,32 @@ xearthlayer start --source /path/to/scenery
 
 ```
 xearthlayer/src/
-├── fuse/
+├── vfs/
 │   ├── mod.rs              # Module exports
-│   ├── fuse3/              # Async multi-threaded FUSE (primary)
-│   │   ├── mod.rs          # Fuse3 module exports
-│   │   ├── passthrough_fs.rs   # Single-source passthrough
-│   │   ├── union_fs.rs         # Multi-source union (patches)
-│   │   └── ortho_union_fs.rs   # Consolidated ortho mount
+│   ├── backend.rs          # Mount seam: MountBackend/MountSession, select_backend, mount-facts door
+│   ├── coalesce.rs         # Request coalescing
 │   ├── filename.rs         # DDS filename parsing
-│   └── placeholder.rs      # Magenta placeholder: header + one BC1 block repeated, built at service start
+│   ├── placeholder.rs      # Magenta placeholder: header + one BC1 block repeated, built at service start
+│   ├── common/             # Backend-neutral filesystem (the contract)
+│   │   ├── core.rs         # OrthoUnionCore: all state and logic
+│   │   ├── union.rs        # UnionFilesystem trait
+│   │   ├── requestor.rs    # DdsRequestor trait
+│   │   ├── node.rs         # FsNode: kernel-neutral node
+│   │   ├── attrs.rs        # FileAttributes, Entry, DirEntry, StatFsInfo, VirtualDdsConfig
+│   │   ├── types.rs        # DdsRequest and the neutral request/response types
+│   │   ├── error.rs        # FsError
+│   │   └── conformance.rs  # Cross-backend conformance suite locking core behavior
+│   └── fuse3/              # fuse3 backend (the kernel identity)
+│       ├── mod.rs          # Backend module exports
+│       ├── adapters.rs     # LinuxFuse/MacFuse, FuseMountSession (owns the live mount), UnionKernelFs
+│       ├── ortho_union_fs.rs   # Pre-seam Fuse3OrthoUnionFS adapter (split step 6 retires it)
+│       ├── fuse_platform.rs    # Platform decisions: open flags, mount-API call, FSKit transport, volname, file_attr
+│       ├── inode.rs        # InodeManager
+│       ├── shared.rs       # Kernel attr TTL; neutral re-exports
+│       ├── types.rs        # Fuse3Error/Fuse3Result, errno mapping
+│       ├── unmount.rs      # Mount-table ops, stale-mount recovery, the escalation ladder
+│       ├── macfuse.rs      # macFUSE bundle paths, installed version readout
+│       └── mount_folder.rs # Mount-folder probes: external volumes, ownership
 ├── ortho_union/
 │   ├── mod.rs              # Module exports
 │   ├── index.rs            # OrthoUnionIndex (tile → source mapping)
@@ -502,7 +519,9 @@ xearthlayer/src/
 
 | Type | Module | Purpose |
 |------|--------|---------|
-| `Fuse3OrthoUnionFS` | `fuse/fuse3/ortho_union_fs.rs` | Consolidated FUSE filesystem |
+| `OrthoUnionCore` | `vfs/common/core.rs` | Backend-neutral consolidated ortho filesystem |
+| `MountBackend` / `MountSession` | `vfs/backend.rs` | The mount seam; `select_backend()` picks the OS's backend |
+| `FuseMountSession` | `vfs/fuse3/adapters.rs` | The owning live-mount session (signal, join, escalation ladder) |
 | `OrthoUnionIndex` | `ortho_union/index.rs` | Maps files to sources with priority |
 | `MountManager` | `manager/mounts.rs` | Orchestrates consolidated mounting |
 | `DdsHandler` | `service/dds_handler.rs` | Async DDS generation pipeline |
