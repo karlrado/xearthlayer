@@ -9,6 +9,8 @@
 //! `docs/dev/filesystem-backend-split.md` §Acceptance).
 
 pub mod attrs;
+#[cfg(test)]
+mod conformance;
 pub mod core;
 pub mod error;
 pub mod node;
