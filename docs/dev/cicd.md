@@ -277,18 +277,22 @@ Some behaviour is structurally untestable on hosted runners. Know the gaps.
 turn on in System Settings (File System Extensions, "macFUSE (local)"). Hosted runners
 permit no such approval.
 
-`xearthlayer/tests/macfuse_smoke.rs` is `#[ignore]`d for exactly this reason: CI
-**compiles** it, which catches API and type breakage under `-Dwarnings`, but never
-**runs** it. `make verify-macos` runs it on a maintainer's Mac, one test at a time.
+`xearthlayer/tests/fuse_smoke.rs` is `#[ignore]`d because every test mounts:
+the macOS CI runner **compiles** it, which catches API and type breakage
+under `-Dwarnings`, but the macFUSE cases stay human-only —
+`make verify-macos` runs the suite on a maintainer's Mac, one test at a
+time (overlapping mounts confuse each other's mount-table assertions).
 
-**Live FUSE mounts on Linux** are equally uncovered: `make verify` runs
-`cargo test` without `--ignored`, so `#[ignore]`d tests are skipped on both platforms.
+**Live FUSE mounts on Linux are covered**: hosted runners mount
+unprivileged (`fuse3` package, `/dev/fuse`), so the `Verify` job runs
+`make live-fuse` — the same suite, serially — as a blocking step.
 
-The human gates that close these holes:
+The human gates that close the remaining holes:
 
 | Command | Covers | When |
 |---------|--------|------|
 | `make verify` | fmt, clippy, unit and integration tests | Every commit; both CI platforms |
+| `make live-fuse` | The live-mount suite on this host | In Linux CI (`Verify`); locally after touching the mount seam |
 | `make verify-macos` | `make verify` plus live macFUSE mount tests | Before promoting a release to stable, on real Apple Silicon |
 | `make check-casks` | The four Homebrew casks through `brew style` and `brew audit --strict` (CI runs it too) | After changing a cask template, on a Mac with Homebrew |
 | `make integration-tests` | `#[ignore]`d integration tests | Manually, on real hardware |

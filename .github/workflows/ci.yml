@@ -32,10 +32,24 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfuse3-dev
+          # The `fuse3` package, not `libfuse3-dev`: the pinned fuse3 fork is
+          # pure Rust and needs no headers, and the live-mount step below
+          # mounts for real, which is fusermount3 (carried by `fuse3`) doing
+          # the unprivileged mounting.
+          sudo apt-get install -y fuse3
 
       - name: Run make verify
         run: make verify
+
+      # The mount seam's live proof: a real FUSE mount, real reads through
+      # the kernel, and the mount table's verdict on unmount. Hosted Linux
+      # runners can mount unprivileged — the capability is proven, so this
+      # step is blocking from the start (no probe phase). macOS live mounts
+      # stay out of CI: macFUSE's FSKit extension needs per-user approval
+      # no hosted runner can grant, so they run by hand via `make
+      # verify-macos`.
+      - name: Live-mount suite
+        run: make live-fuse
 
   # XEarthLayer is GPL-3.0-or-later (#376): every dependency must carry a
   # license GPLv3 can absorb. The allowed list and how to extend it are in

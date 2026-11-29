@@ -150,6 +150,18 @@ test-doc: ## Run documentation tests
 test-all: test test-doc ## Run all tests including doc tests
 	@echo "$(GREEN)All tests complete!$(NC)"
 
+.PHONY: live-fuse
+live-fuse: ## Run the live-mount suite against this host's FUSE (Linux; macOS uses verify-macos)
+	@if [ "$$(uname -s)" = "Darwin" ]; then \
+		echo "$(RED)Error: on macOS run verify-macos — it mounts through macFUSE (FSKit)$(NC)"; exit 1; fi
+	@if [ ! -e /dev/fuse ]; then \
+		echo "$(RED)Error: no /dev/fuse. Install FUSE (e.g. apt install fuse3 libfuse3-dev)$(NC)"; exit 1; fi
+	@if ! command -v fusermount3 >/dev/null 2>&1; then \
+		echo "$(RED)Error: fusermount3 not found (the fuse3 package) — unprivileged mounts need it$(NC)"; exit 1; fi
+	@echo "$(BLUE)Running live-mount suite (one mount at a time)...$(NC)"
+	RUST_BACKTRACE=$(RUST_BACKTRACE) RUSTFLAGS="$(STRICT_RUSTFLAGS)" $(CARGO) test -p xearthlayer --test fuse_smoke -- --ignored --nocapture --test-threads=1
+	@echo "$(GREEN)Live-mount suite complete!$(NC)"
+
 # GPU stress test configuration (override with env vars or make args)
 GPU_STRESS_DURATION_SECS ?= 120
 GPU_STRESS_BURST_SIZE ?= 15
@@ -238,8 +250,8 @@ verify-macos: ## Full macOS verification: verify + live macFUSE smoke tests (mac
 	@if [ ! -d /Library/Filesystems/macfuse.fs ]; then \
 		echo "$(RED)Error: macFUSE not installed. See docs/macos.md$(NC)"; exit 1; fi
 	@$(MAKE) verify
-	@echo "$(BLUE)Running macFUSE smoke tests (FSKit)...$(NC)"
-	RUST_BACKTRACE=$(RUST_BACKTRACE) RUSTFLAGS="$(STRICT_RUSTFLAGS)" $(CARGO) test -p xearthlayer --test macfuse_smoke -- --ignored --nocapture --test-threads=1
+	@echo "$(BLUE)Running live-mount suite (macFUSE FSKit, one mount at a time)...$(NC)"
+	RUST_BACKTRACE=$(RUST_BACKTRACE) RUSTFLAGS="$(STRICT_RUSTFLAGS)" $(CARGO) test -p xearthlayer --test fuse_smoke -- --ignored --nocapture --test-threads=1
 	@echo "$(GREEN)macOS verification complete!$(NC)"
 
 .PHONY: pre-commit
