@@ -74,11 +74,17 @@ pub type MountFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Box<dyn MountSession>, MountError>> + Send + 'a>>;
 
 /// Failure to establish or tear down a live mount.
-#[derive(Debug)]
+///
+/// Both arms carry the backend's own `io::Error` and display as exactly its
+/// message: callers own the sentence ("Failed to mount: …", "Failed to
+/// create mountpoint directory: …"), and the payload never repeats it.
+#[derive(Debug, thiserror::Error)]
 pub enum MountError {
     /// The backend could not mount (e.g. `mount_with_unprivileged` failed).
-    Mount(io::Error),
+    #[error(transparent)]
+    Mount(#[from] io::Error),
     /// The backend could not unmount.
+    #[error(transparent)]
     Unmount(io::Error),
 }
 

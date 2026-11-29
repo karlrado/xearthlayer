@@ -20,11 +20,11 @@
 //! - **A panic on the main thread** during `run` unwinds through `run`, which
 //!   drops its `ServiceOrchestrator`. That drops the `MountManager`, whose
 //!   `Drop` calls `unmount_all`; dropping the ortho session
-//!   (`SpawnedMountHandle`) unmounts it, escalating through the backend's
-//!   forced unmount (`fusermount3`/`fusermount` on Linux, `umount -f` on
-//!   macOS) if the volume is still in the mount table. The
-//!   session is dropped before the service that owns its Tokio runtime, so the
-//!   FUSE task can still answer while it is unmounted.
+//!   ([`crate::vfs::backend::MountSession`]) unmounts it, escalating through
+//!   the backend's own forced-unmount path if the volume is still in the
+//!   mount table. The session is dropped before the service that owns its
+//!   Tokio runtime, so the mount's serving task can still answer while it is
+//!   unmounted.
 //! - **A panic on the dashboard's startup thread** (which mounts, builds the
 //!   overlays and the scenery index, and starts prefetch) is carried to the
 //!   main thread when the thread ends, and unwinds from there as above.

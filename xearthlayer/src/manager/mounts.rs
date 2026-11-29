@@ -1,8 +1,9 @@
-//! Multi-mount manager for tracking and managing FUSE mounts.
+//! Multi-mount manager for tracking and managing filesystem mounts.
 //!
 //! This module provides the `MountManager` which coordinates mounting
 //! multiple ortho packages simultaneously. Each ortho package gets its
-//! own FUSE mount where DDS files are generated on-demand.
+//! own mount where DDS files are generated on-demand. Every mount goes
+//! through `vfs::backend`: the manager never names a backend or an OS.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -20,8 +21,8 @@ use crate::ortho_union::{
 use crate::patches::{extract_dsf_regions, PatchDiscovery};
 use crate::prefetch::{PrefetchStateObserver, TileRequestCallback};
 use crate::service::{ServiceConfig, ServiceError, XEarthLayerService};
-use crate::vfs::fuse3::Fuse3OrthoUnionFS;
-use crate::vfs::SpawnedMountHandle;
+use crate::vfs::backend::{select_backend, FuseLimits, MountBackend, MountRequest, MountSession};
+use crate::vfs::common::{OrthoUnionCore, UnionFilesystem};
 use xearthlayer_package::{
     InstalledPackage as PackageInstalledPackage, Package as PackageCore, PackageType,
 };
@@ -31,38 +32,6 @@ use super::{ManagerError, ManagerResult};
 
 /// The folder in Custom Scenery the consolidated ortho volume mounts on.
 pub const ORTHO_MOUNT_FOLDER: &str = "zzXEL_ortho";
-
-/// How long the ortho volume may take to appear in the mount table after
-/// fuse3 returns from the mount, before the log says it never did.
-const MOUNT_TABLE_DEADLINE: Duration = Duration::from_secs(2);
-
-/// Logs the macFUSE volume serving the ortho mount and the macFUSE version,
-/// once after mounting, so a flight log says what it was flown on (#362).
-/// Read from the mount table, with a bounded wait because fuse3 can return
-/// before the volume is listed. Warns when the volume never appears, or
-/// appears without the `fskit` flag: XEarthLayer mounts through FSKit only.
-fn log_macfuse_mount(mountpoint: &Path) {
-    let version = crate::vfs::backend::installed_macfuse_version();
-    let version = version.as_deref().unwrap_or("unknown");
-    match crate::vfs::backend::wait_for_macfuse_mount(mountpoint, MOUNT_TABLE_DEADLINE) {
-        Some(mount) if mount.fskit => tracing::info!(
-            mountpoint = %mount.path,
-            macfuse = version,
-            "macFUSE FSKit volume mounted"
-        ),
-        Some(mount) => tracing::warn!(
-            mountpoint = %mount.path,
-            macfuse = version,
-            "macFUSE volume mounted, but not served by FSKit: no fskit flag in the mount table"
-        ),
-        None => tracing::warn!(
-            mountpoint = %mountpoint.display(),
-            macfuse = version,
-            timeout = ?MOUNT_TABLE_DEADLINE,
-            "macFUSE volume not in the mount table after mounting"
-        ),
-    }
-}
 
 /// Information about an active mount.
 #[derive(Debug)]
@@ -150,9 +119,13 @@ impl ConsolidatedOrthoMountResult {
 /// Overlay packages are not mounted via FUSE since they contain only
 /// static DSF files that don't need on-demand generation.
 pub struct MountManager {
+    /// The backend every mount here goes through, chosen once by
+    /// `select_backend`; the manager itself never names a backend or an OS.
+    backend: Box<dyn MountBackend>,
     /// Active mount sessions, keyed by region.
-    /// Uses SpawnedMountHandle which can be safely dropped from any context.
-    sessions: HashMap<String, SpawnedMountHandle>,
+    /// A session unmounts when it is dropped, and the boxed session can be
+    /// dropped from any context.
+    sessions: HashMap<String, Box<dyn MountSession>>,
     /// Services that own the Tokio runtimes - MUST be kept alive while sessions are active.
     /// The service contains the runtime that processes DDS generation requests.
     services: HashMap<String, XEarthLayerService>,
@@ -162,13 +135,13 @@ pub struct MountManager {
     /// If None, packages are mounted in-place.
     scenery_path: Option<PathBuf>,
     /// Active patches union filesystem mount (if any).
-    patches_session: Option<SpawnedMountHandle>,
+    patches_session: Option<Box<dyn MountSession>>,
     /// Patches mount info for display.
     patches_mount: Option<ActiveMount>,
     /// Service for patches (owns the runtime for DDS generation).
     patches_service: Option<XEarthLayerService>,
     /// Consolidated ortho union filesystem mount (if any).
-    consolidated_session: Option<SpawnedMountHandle>,
+    consolidated_session: Option<Box<dyn MountSession>>,
     /// Consolidated ortho mount info for display.
     consolidated_mount: Option<ActiveMount>,
     /// Service for consolidated ortho (owns the runtime for DDS generation).
@@ -179,10 +152,9 @@ pub struct MountManager {
     /// Geospatial reference index for region-level ownership queries.
     /// Populated with PatchCoverage data when mounting consolidated ortho.
     geo_index: Option<Arc<GeoIndex>>,
-    /// Maximum pending background FUSE requests (kernel limit).
-    fuse_max_background: u16,
-    /// Congestion threshold for background FUSE requests (kernel limit).
-    fuse_congestion_threshold: u16,
+    /// Kernel background-request limits, from the `[fuse]` config section,
+    /// handed to the backend on every mount request.
+    fuse_limits: FuseLimits,
     /// Upper bound in seconds for a single DDS generation behind a FUSE read.
     generation_timeout_secs: u64,
     /// Whether the ortho mount serves generated night lighting (`night.enabled`).
@@ -200,6 +172,7 @@ impl MountManager {
     /// Create a new mount manager that mounts packages in-place.
     pub fn new() -> Self {
         Self {
+            backend: select_backend(),
             sessions: HashMap::new(),
             services: HashMap::new(),
             mounts: HashMap::new(),
@@ -212,8 +185,10 @@ impl MountManager {
             consolidated_service: None,
             ortho_union_index: None,
             geo_index: None,
-            fuse_max_background: DEFAULT_FUSE_MAX_BACKGROUND,
-            fuse_congestion_threshold: DEFAULT_FUSE_CONGESTION_THRESHOLD,
+            fuse_limits: FuseLimits {
+                max_background: DEFAULT_FUSE_MAX_BACKGROUND,
+                congestion_threshold: DEFAULT_FUSE_CONGESTION_THRESHOLD,
+            },
             generation_timeout_secs: DEFAULT_GENERATION_TIMEOUT_SECS,
             night_enabled: false,
             night_lighting: crate::night::NightLighting::Off,
@@ -234,12 +209,15 @@ impl MountManager {
 
     /// Set the FUSE kernel background request limits.
     ///
-    /// These control how many concurrent background requests the Linux kernel
-    /// allows before throttling FUSE operations. Higher values prevent X-Plane
-    /// sim freezes at DSF boundaries.
+    /// These control how many concurrent background requests the kernel
+    /// allows before throttling FUSE operations; they travel to the backend
+    /// in every [`MountRequest`]. Higher values prevent X-Plane sim freezes
+    /// at DSF boundaries.
     pub fn set_fuse_limits(&mut self, max_background: u16, congestion_threshold: u16) {
-        self.fuse_max_background = max_background;
-        self.fuse_congestion_threshold = congestion_threshold;
+        self.fuse_limits = FuseLimits {
+            max_background,
+            congestion_threshold,
+        };
     }
 
     /// Enable or disable generated night lighting for the ortho mount.
@@ -551,26 +529,23 @@ impl MountManager {
         );
 
         // A previous run that died hard (crash, SIGKILL, system sleep) can
-        // leave a stale FUSE mount on the mountpoint; mounting over it fails
-        // (macFUSE: ENXIO "Device not configured"). A stale mount also makes
-        // exists() report false, so recovery must happen before the directory
-        // check below.
-        crate::vfs::backend::recover_stale_fuse_mount(&mountpoint);
+        // leave a stale mount on the mountpoint; mounting over it fails. A
+        // stale mount also makes exists() report false, so recovery must
+        // happen before the folder is prepared below. The backend owns what
+        // stale means and how it is cleared.
+        self.backend.recover_stale(&mountpoint);
 
-        // Create the mountpoint directory. On macOS an empty one is recreated
-        // first: fskitd refuses a folder made while its drive ignored
-        // ownership, even after ownership is turned back on (#369).
-        match crate::vfs::backend::prepare_mount_folder(&mountpoint, cfg!(target_os = "macos")) {
-            Ok(crate::vfs::backend::MountFolder::Recreated) => {
-                tracing::info!(mountpoint = %mountpoint.display(), "Recreated the empty mount folder");
-            }
-            Ok(_) => {}
-            Err(e) => {
-                return ConsolidatedOrthoMountResult::failure(
-                    mountpoint,
-                    format!("Failed to create mountpoint directory: {}", e),
-                );
-            }
+        // Ensure the mountpoint folder exists. What that takes is the
+        // backend's business — on macOS an empty folder is recreated first,
+        // because the mount server there refuses a folder made while its
+        // drive ignored ownership, even after ownership is turned back on
+        // (#369) — and the backend logs what it did. Here only a failure to
+        // have the folder at all ends the mount.
+        if let Err(e) = self.backend.prepare_mountpoint(&mountpoint) {
+            return ConsolidatedOrthoMountResult::failure(
+                mountpoint,
+                format!("Failed to create mountpoint directory: {}", e),
+            );
         }
 
         // Create the service (owns the Tokio runtime for DDS generation)
@@ -646,10 +621,9 @@ impl MountManager {
         let pinned_budget = dds_client.pinned_budget();
 
         let mut ortho_union_fs =
-            Fuse3OrthoUnionFS::new((*index_for_prefetch).clone(), dds_client, expected_dds_size)
+            OrthoUnionCore::new((*index_for_prefetch).clone(), dds_client, expected_dds_size)
                 .with_geo_index(Arc::clone(&geo_index))
                 .with_state_observer(state_observer)
-                .with_fuse_limits(self.fuse_max_background, self.fuse_congestion_threshold)
                 .with_timeout(Duration::from_secs(self.generation_timeout_secs));
 
         if let Some(budget) = pinned_budget {
@@ -672,9 +646,15 @@ impl MountManager {
         if let Some(metrics) = metrics_client {
             ortho_union_fs = ortho_union_fs.with_metrics(metrics);
         }
-        let mountpoint_str = mountpoint.to_string_lossy();
+        // The core arrives fully wired: the backend receives it as a trait
+        // object, and past this point nothing can add to it.
+        let fs: Arc<dyn UnionFilesystem> = Arc::new(ortho_union_fs);
+        let request = MountRequest {
+            mountpoint: mountpoint.clone(),
+            fuse_limits: self.fuse_limits,
+        };
 
-        let mount_result = runtime_handle.block_on(ortho_union_fs.mount_spawned(&mountpoint_str));
+        let mount_result = runtime_handle.block_on(self.backend.mount(fs, request));
 
         match mount_result {
             Ok(session) => {
@@ -700,8 +680,21 @@ impl MountManager {
                     "Consolidated ortho union filesystem mounted"
                 );
 
-                if cfg!(target_os = "macos") {
-                    log_macfuse_mount(&mountpoint);
+                // What the mount looks like to the host is the backend's
+                // answer, read from the OS mount table (#362). An empty
+                // answer after a mount that just succeeded means the volume
+                // never became visible by the backend's deadline — worth a
+                // warning, since X-Plane will not find its scenery there.
+                let description = self.backend.describe(&mountpoint);
+                if description.is_empty() {
+                    tracing::warn!(
+                        mountpoint = %mountpoint.display(),
+                        "Mounted, but the mount is not visible in the mount table yet"
+                    );
+                } else {
+                    for line in description {
+                        tracing::info!(mountpoint = %mountpoint.display(), "{line}");
+                    }
                 }
 
                 ConsolidatedOrthoMountResult::success(
@@ -763,7 +756,7 @@ impl MountManager {
             });
         }
 
-        // Remove session first - Drop will trigger unmount via fusermount
+        // Remove session first — dropping it runs the backend's unmount
         self.sessions.remove(&key);
         // Then remove service - this shuts down the runtime
         self.services.remove(&key);
@@ -786,7 +779,7 @@ impl MountManager {
         let keys: Vec<String> = self.sessions.keys().cloned().collect();
 
         for key in keys.into_iter().rev() {
-            // Remove session first - Drop will trigger unmount via fusermount
+            // Remove session first — dropping it runs the backend's unmount
             self.sessions.remove(&key);
             // Then remove service - this shuts down the runtime
             self.services.remove(&key);
@@ -1236,34 +1229,61 @@ mod tests {
     }
 
     #[test]
-    fn a_panic_unwinding_through_the_manager_signals_its_ortho_session_to_unmount() {
+    fn a_panic_unwinding_through_the_manager_drops_its_ortho_session_to_unmount() {
         // #418: the panic hook never unmounts, so a panic on the main thread
         // during `run` relies on the unwind reaching the session. This holds
         // through `unmount_all` in `Drop`, and through the field drop of
         // `consolidated_session` alone, which is also declared before the
         // service that owns the runtime; the order against a real service is
-        // not checked here. A stand-in for the FUSE task records whether it
-        // was told to unmount; the mountpoint is a temporary folder that is
-        // not in the mount table, so no unmount command runs.
+        // not checked here. At the seam the session *is* the mount, and its
+        // Drop performs the unmount, so a stand-in session that records its
+        // own drop says everything the old FUSE-task stand-in did; the
+        // mountpoint is a temporary folder that is not in the mount table,
+        // so no unmount command would run even if one were asked for.
+        use crate::vfs::backend::MountError;
+        use std::path::PathBuf;
         use std::sync::atomic::{AtomicBool, Ordering};
 
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .build()
-            .unwrap();
+        struct WatchingSession {
+            mountpoint: PathBuf,
+            dropped: Arc<AtomicBool>,
+        }
+
+        // The session's Drop is the unmount request itself, so this is the
+        // one fact the test is about.
+        impl Drop for WatchingSession {
+            fn drop(&mut self) {
+                self.dropped.store(true, Ordering::SeqCst);
+            }
+        }
+
+        impl MountSession for WatchingSession {
+            fn mountpoint(&self) -> &Path {
+                &self.mountpoint
+            }
+
+            fn unmount(
+                self: Box<Self>,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), MountError>> + Send>>
+            {
+                // Consuming the box drops it, which records it; an explicit
+                // unmount just has to answer.
+                Box::pin(async move { Ok(()) })
+            }
+
+            fn is_mounted(&self) -> bool {
+                true
+            }
+        }
+
         let folder = tempfile::tempdir().unwrap();
         let mountpoint = folder.path().join(ORTHO_MOUNT_FOLDER);
-        let told_to_unmount = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::new(AtomicBool::new(false));
 
-        let (unmount_tx, unmount_rx) = tokio::sync::oneshot::channel::<()>();
-        let recorded = Arc::clone(&told_to_unmount);
-        let fuse_task = runtime.spawn(async move {
-            // Ok only when the handle sent the signal, not when it was
-            // dropped unsent.
-            recorded.store(unmount_rx.await.is_ok(), Ordering::SeqCst);
-            Ok(())
+        let session: Box<dyn MountSession> = Box::new(WatchingSession {
+            mountpoint: mountpoint.clone(),
+            dropped: Arc::clone(&dropped),
         });
-        let session = SpawnedMountHandle::new(fuse_task, unmount_tx, mountpoint.clone());
 
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut manager = MountManager::new();
@@ -1278,10 +1298,11 @@ mod tests {
 
         assert!(unwound.is_err());
         assert!(
-            told_to_unmount.load(Ordering::SeqCst),
+            dropped.load(Ordering::SeqCst),
             "dropping the manager while unwinding must unmount its session"
         );
     }
 
-    // Note: Integration tests requiring actual FUSE mounts are in integration tests
+    // Note: Integration tests requiring actual filesystem mounts are in
+    // integration tests
 }
